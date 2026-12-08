@@ -1,0 +1,141 @@
+/*
+ * monitor.c - the supervisor (L12) and the statistics source (L2, L8).
+ *
+ * Every second:
+ *   1. Watchdog: feed the task watchdog ONLY if every important task checked
+ *      in during the last second. One stuck task -> no feed -> reset.
+ *   2. Stuck pad: a pad held closed for 3 s is reported as a fault.
+ *   3. Stats: CPU % per task, latency, drops, stack high-water marks -> host.
+ *
+ * Also owns the stress test: "burner" tasks that waste CPU at a priority above
+ * the comms tasks but below the real-time ones, to prove deadlines still hold.
+ */
+#include <stdio.h>
+#include <string.h>
+#include "app.h"
+#include "monitor.h"
+#include "judge.h"
+#include "pads.h"
+#include "host_link.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "esp_system.h"
+#include "esp_rom_sys.h"
+#include "driver/gpio.h"
+
+static volatile bool s_stress;
+
+void monitor_set_stress(bool on) { s_stress = on; }
+
+static void burner_task(void *arg)
+{
+    for (;;) {
+        if (!s_stress) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
+        esp_rom_delay_us(9000);                 /* busy-wait 9 ms ...           */
+        vTaskDelay(1);                          /* ... rest 1 ms: ~90% load     */
+    }
+}
+
+void monitor_start_burners(void)
+{
+    xTaskCreatePinnedToCore(burner_task, "burn0", 2048, NULL, PRIO_BURNER, NULL, 0);
+    xTaskCreatePinnedToCore(burner_task, "burn1", 2048, NULL, PRIO_BURNER, NULL, 1);
+}
+
+static void post_raw(const char *json)
+{
+    event_t e = { .type = EV_RAW, .t_ms = esp_timer_get_time() / 1000 };
+    strlcpy(e.raw, json, sizeof e.raw);
+    post_event(&e);
+}
+
+static void report_reset_reason(void)
+{
+    static const char *names[] = { [ESP_RST_POWERON] = "POWERON", [ESP_RST_SW] = "SW",
+        [ESP_RST_PANIC] = "PANIC", [ESP_RST_INT_WDT] = "INT_WDT", [ESP_RST_TASK_WDT] = "TASK_WDT",
+        [ESP_RST_WDT] = "WDT", [ESP_RST_BROWNOUT] = "BROWNOUT" };
+    esp_reset_reason_t r = esp_reset_reason();
+    const char *n = (r < sizeof names / sizeof names[0] && names[r]) ? names[r] : "OTHER";
+    char buf[64];
+    snprintf(buf, sizeof buf, "{\"t\":\"boot\",\"reset\":\"%s\"}", n);
+    post_raw(buf);
+}
+
+/* CPU % per task over the last second, from FreeRTOS run-time counters. */
+#define MAX_TASKS 20
+static void report_cpu(void)
+{
+    static TaskStatus_t now[MAX_TASKS];
+    static struct { TaskHandle_t h; uint32_t rt; } prev[MAX_TASKS];
+    static uint32_t prev_total;
+    uint32_t total;
+    UBaseType_t n = uxTaskGetSystemState(now, MAX_TASKS, &total);
+    uint32_t dt = total - prev_total;
+    prev_total = total;
+    if (dt == 0) return;
+
+    char buf[160];
+    int len = snprintf(buf, sizeof buf, "{\"t\":\"cpu\"");
+    for (UBaseType_t i = 0; i < n && len < (int)sizeof buf - 24; i++) {
+        uint32_t before = 0;
+        for (int k = 0; k < MAX_TASKS; k++)
+            if (prev[k].h == now[i].xHandle) before = prev[k].rt;
+        uint32_t pct = (now[i].ulRunTimeCounter - before) * 100ULL / dt;  /* % of one core */
+        if (pct > 0)
+            len += snprintf(buf + len, sizeof buf - len, ",\"%s\":%lu",
+                            now[i].pcTaskName, (unsigned long)pct);
+    }
+    for (UBaseType_t i = 0; i < n && i < MAX_TASKS; i++) {
+        prev[i].h = now[i].xHandle;
+        prev[i].rt = now[i].ulRunTimeCounter;
+    }
+    snprintf(buf + len, sizeof buf - len, "}");
+    post_raw(buf);
+}
+
+void monitor_task(void *arg)
+{
+    ESP_ERROR_CHECK(esp_task_wdt_add(NULL));       /* only the monitor feeds the dog */
+    report_reset_reason();
+    int stuck_s[N_ZONES] = { 0 };
+    TaskHandle_t seq = xTaskGetHandle("seq"), judge = xTaskGetHandle("judge");
+
+    TickType_t last = xTaskGetTickCount();
+    for (;;) {
+        vTaskDelayUntil(&last, pdMS_TO_TICKS(1000));   /* exactly 1 Hz, no drift */
+
+        /* 1. Supervisor: did every task check in this second? Read + clear. */
+        EventBits_t b = xEventGroupClearBits(g_alive, ALIVE_ALL);
+        if ((b & ALIVE_ALL) == ALIVE_ALL) {
+            esp_task_wdt_reset();
+            gpio_set_level(PIN_HEARTBEAT, !gpio_get_level(PIN_HEARTBEAT));  /* alive blink */
+        } else {
+            event_t e = { .type = EV_FAULT, .fault = { "TASK_LATE", 0 } };
+            post_event(&e);
+        }
+
+        /* 2. Stuck pad check. */
+        for (int z = 0; z < N_ZONES; z++) {
+            stuck_s[z] = pads_is_pressed(z) ? stuck_s[z] + 1 : 0;
+            if (stuck_s[z] == 3) {
+                event_t e = { .type = EV_FAULT, .fault = { "PAD_STUCK", z } };
+                post_event(&e);
+            }
+        }
+
+        /* 3. Statistics. */
+        uint32_t avg, max, n;
+        judge_take_latency(&avg, &max, &n);
+        char buf[160];
+        snprintf(buf, sizeof buf,
+                 "{\"t\":\"stats\",\"lat\":[%lu,%lu,%lu],\"drop\":[%lu,%lu],\"rx\":[%lu,%lu],"
+                 "\"hwm\":[%u,%u],\"heap\":%lu,\"stress\":%d}",
+                 (unsigned long)avg, (unsigned long)max, (unsigned long)n,
+                 (unsigned long)g_drops_rt, (unsigned long)g_drops_hit,
+                 (unsigned long)g_rx_good, (unsigned long)g_rx_bad,
+                 uxTaskGetStackHighWaterMark(seq), uxTaskGetStackHighWaterMark(judge),
+                 (unsigned long)esp_get_free_heap_size(), s_stress);
+        post_raw(buf);
+        report_cpu();
+    }
+}

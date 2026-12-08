@@ -1,0 +1,14 @@
+# 1 ms tick so pdMS_TO_TICKS(1) is real (L5)
+CONFIG_FREERTOS_HZ=1000
+# vTaskGetRunTimeStats() + uxTaskGetSystemState() for the resource slide (L2, L8)
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+# Keep the console quiet: UART0 is shared with our protocol (L15)
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+# Task watchdog on, 3 s, panic -> reset (L12)
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=3
+CONFIG_ESP_TASK_WDT_PANIC=y
+# Pad ISR + gptimer ISR stay in IRAM so flash cache misses can't delay them (L4, L6)
+CONFIG_GPIO_CTRL_FUNC_IN_IRAM=y
+CONFIG_GPTIMER_ISR_IRAM_SAFE=y
