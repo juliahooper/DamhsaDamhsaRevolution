@@ -56,8 +56,14 @@
 #define ANCHOR_US          121600   /* count 1 in the MP3                           */
 #define OFFSET_MS_DEFAULT      50   /* hearing delay; also settable from the web UI */
 #define SPEED_PCT_DEFAULT     100   /* v1: one level at 100 %. v2: Easy mode        */
-#define START_LEAD_MS        1000   /* start -> MP3 position 0 (T0): time for the page
+#define START_LEAD_MS         700   /* start -> the music starts: time for the page
                                        (and the other board) to hear about it        */
+#define START_COUNT            13   /* the music starts just before this count, so the
+                                       count-in is "5 6 7 8" and the first step (count
+                                       17) is 0.7 + 0.12 + 4 x 1.05 = 5.0 s after start.
+                                       T0 (MP3 position 0)
+                                       is then in the past; everything still times
+                                       from T0, and the page joins the MP3 part-way  */
 
 /* ===== Scoring (DANCE_SPEC 4, 5) ===== */
 #define WIN_PERFECT_MS         45
@@ -146,7 +152,7 @@ typedef struct {
         struct { const char *code; uint8_t zone; } fault;
         struct { bool up; uint32_t good, bad; } peer;            /* link status   */
         struct { uint32_t me, them; const char *res; } battle;   /* live/win/lose/draw/none */
-        struct { uint32_t t0_ms, slot_us; uint8_t speed_pct; int16_t offset_ms; } go;  /* MP3 pos 0 */
+        struct { int32_t t0_ms; uint32_t slot_us;   /* t0 < 0 if we start just after boot */ uint8_t speed_pct; int16_t offset_ms; } go;  /* MP3 pos 0 */
         struct { const char *kind; } popup;                      /* great / bad / sevens   */
         char raw[160];                                 /* pre-built JSON (stats) */
     };

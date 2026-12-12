@@ -46,6 +46,13 @@ static inline uint32_t slot_us_at(uint32_t slot_us, uint8_t speed_pct)
 }
 
 /* Where a slot falls in the MP3, from position 0. int64: no overflow (L4). */
+/* How far into the MP3 count `count` begins, less the anchor: where we start the
+ * music so it lands a little before that count's beat. */
+static inline int64_t count_skip_us(uint16_t count, uint32_t slot_us)
+{
+    return (int64_t)(count - 1) * 4 * slot_us;
+}
+
 static inline int64_t slot_time_us(uint16_t slot, int64_t anchor_us, uint32_t slot_us)
 {
     return anchor_us + (int64_t)slot * slot_us;

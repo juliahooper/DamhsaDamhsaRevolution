@@ -1,0 +1,706 @@
+/* Damhsa, Damhsa Revolution - design brief 1A clean vector, 2A lime. */
+
+@font-face {
+  font-family: 'Fraunces';
+  src: url('fonts/fraunces.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: 'Source Sans 3';
+  src: url('fonts/source-sans-3.woff2') format('woff2');
+  font-weight: 200 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --lime: #7cb82f;
+  --tone: #a9dc55;
+  --gold: #ffd23f;
+  --ink: #1b1b1b;
+  --cream: #f4ecd8;
+  --slate: #3d4240;
+  --p1: #ffd23f;   /* gold, the poster's sparkles */
+  --p2: #ffffff;   /* white, the poster's swirls */
+  /* 1 unit = 1 px on a 1920x1080 projector, scaled to the window */
+  --u: min(calc(100vw / 1920), calc(100vh / 1080));
+  --display: 'Fraunces', Georgia, serif;
+  --ui: 'Source Sans 3', system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body {
+  background: var(--lime);
+  color: #fff;
+  font-family: var(--ui);
+  font-size: max(16px, calc(var(--u) * 22));
+  -webkit-font-smoothing: antialiased;
+}
+[hidden] { display: none !important; }
+
+/* ---------- background layers ---------- */
+#bg, #bg .poster, #bg .dim { position: fixed; inset: 0; }
+#bg .poster {
+  background: var(--lime) url('img/poster.png') center / cover no-repeat;
+}
+#bg .dim { background: #000; opacity: 0; transition: opacity 600ms ease; }
+body.stage #bg .dim { opacity: 0.72; }
+
+#bg .dancer {
+  position: fixed;
+  bottom: 0;
+  width: calc(var(--u) * 360);
+  height: calc(var(--u) * 700);
+  display: none;
+}
+body.stage #bg .dancer { display: block; }
+#bg .dancer.left  { left: calc(var(--u) * 40); }
+#bg .dancer.right { right: calc(var(--u) * 40); transform: scaleX(-1); }
+body.duo #bg .dancer { display: none; }   /* both halves are lanes: no room */
+.dancer .spot {
+  position: absolute;
+  left: 50%; bottom: calc(var(--u) * 140);
+  width: calc(var(--u) * 460); height: calc(var(--u) * 460);
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--tone) 0 55%, rgba(169, 220, 85, 0) 71%);
+  opacity: 0.9;
+}
+.dancer img {
+  position: absolute;
+  left: 0; bottom: calc(var(--u) * 30);
+  width: 100%; height: calc(100% - var(--u) * 60);
+  object-fit: contain;
+  object-position: bottom center;
+}
+.dancer .kick { visibility: hidden; }
+body.kick .dancer .kick { visibility: visible; }
+body.kick .dancer .down { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  body.kick .dancer .kick { visibility: hidden; }
+  body.kick .dancer .down { visibility: visible; }
+}
+
+#hw { position: fixed; inset: 0; width: 100vw; height: 100vh; display: none; }
+body.stage #hw { display: block; }
+
+/* ---------- menu screens: everything sits in the empty left third ---------- */
+.screen { position: fixed; inset: 0; }
+.left {
+  position: absolute;
+  left: calc(var(--u) * 90);
+  top: 50%;
+  transform: translateY(-50%);
+  width: calc(var(--u) * 640);
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 26);
+}
+.logo {
+  width: calc(var(--u) * 560); align-self: flex-start;
+  /* a white sticker edge all round, then a soft shadow: the lime logo on the lime field */
+  filter:
+    drop-shadow(calc(var(--u) * 3) 0 0 #fff) drop-shadow(calc(var(--u) * -3) 0 0 #fff)
+    drop-shadow(0 calc(var(--u) * 3) 0 #fff) drop-shadow(0 calc(var(--u) * -3) 0 #fff)
+    drop-shadow(0 calc(var(--u) * 10) calc(var(--u) * 14) rgba(20, 50, 0, 0.45));
+}
+.logo.small { width: calc(var(--u) * 300); }
+/* first screen: a warm halo, and a glint that sweeps across the logo now and then */
+.logo-wrap { position: relative; display: block; align-self: flex-start; line-height: 0; }
+.logo-wrap .logo {
+  display: block;
+  filter:
+    drop-shadow(calc(var(--u) * 3) 0 0 #fff) drop-shadow(calc(var(--u) * -3) 0 0 #fff)
+    drop-shadow(0 calc(var(--u) * 3) 0 #fff) drop-shadow(0 calc(var(--u) * -3) 0 #fff)
+    drop-shadow(0 calc(var(--u) * 10) calc(var(--u) * 14) rgba(20, 50, 0, 0.45))
+    drop-shadow(0 0 calc(var(--u) * 26) rgba(255, 236, 140, 0.75));
+}
+.logo-wrap::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(105deg, rgba(255, 255, 255, 0) 42%, rgba(255, 255, 255, 0.85) 50%, rgba(255, 255, 255, 0) 58%) 150% 0 / 250% 100% no-repeat;
+  -webkit-mask: var(--logo) center / contain no-repeat;
+          mask: var(--logo) center / contain no-repeat;
+  mix-blend-mode: screen;
+}
+.title {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: calc(var(--u) * 64);
+  line-height: 1;
+  color: #fff;
+  text-shadow: 0 calc(var(--u) * 4) 0 rgba(0, 0, 0, 0.18);
+}
+.card {
+  /* a glossy bevelled panel: lit from above, a bright top edge, a soft halo */
+  background: linear-gradient(180deg, #fffbf1 0%, var(--cream) 45%, #e9dcbc 100%);
+  color: var(--slate);
+  border: calc(var(--u) * 4) solid var(--slate);
+  border-radius: calc(var(--u) * 26);
+  padding: calc(var(--u) * 28) calc(var(--u) * 32);
+  box-shadow:
+    inset 0 calc(var(--u) * 3) 0 #fff,
+    inset 0 calc(var(--u) * -5) 0 rgba(61, 66, 64, 0.12),
+    0 calc(var(--u) * 10) 0 rgba(0, 0, 0, 0.18),
+    0 0 0 calc(var(--u) * 7) rgba(255, 255, 255, 0.22),
+    0 calc(var(--u) * 18) calc(var(--u) * 40) rgba(10, 40, 0, 0.35);
+}
+.card.slim { padding: calc(var(--u) * 18) calc(var(--u) * 24); font-size: max(14px, calc(var(--u) * 19)); }
+.card h2 { margin: 0 0 calc(var(--u) * 8); font-family: var(--display); font-weight: 800; font-size: calc(var(--u) * 36); }
+.card p { margin: 0 0 max(12px, calc(var(--u) * 18)); line-height: 1.45; }
+.card .row ~ .note { margin-top: max(18px, calc(var(--u) * 22)); }
+.card.slim p { margin-bottom: calc(var(--u) * 12); }
+.note { font-size: max(14px, calc(var(--u) * 18)); opacity: 0.85; line-height: 1.7; margin: 0; }
+.left > .note { color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+kbd {
+  display: inline-block;
+  font-family: var(--ui); font-weight: 700;
+  font-size: 0.85em; line-height: 1.3;
+  min-width: 1.5em; text-align: center;
+  border: 1.5px solid currentColor; border-radius: 5px;
+  padding: 0 0.3em;
+  vertical-align: 0.05em;
+}
+.row { display: flex; gap: calc(var(--u) * 16); align-items: center; flex-wrap: wrap; }
+
+/* Glossy "gel" buttons, the early-2000s way: a split gradient, a glass
+ * highlight across the top half, and a glow when you point at them. */
+.btn {
+  position: relative;
+  font: 700 calc(var(--u) * 24) var(--ui);
+  color: #fff;
+  background: linear-gradient(180deg, #4a4a4a 0%, #262626 49%, #0c0c0c 51%, #2a2a2a 100%);
+  border: calc(var(--u) * 3) solid var(--ink);
+  border-radius: 999px;
+  padding: calc(var(--u) * 14) calc(var(--u) * 34);
+  cursor: pointer;
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.6);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 calc(var(--u) * 4) 0 rgba(0, 0, 0, 0.25);
+  transition: transform 120ms ease, box-shadow 160ms ease, color 120ms ease;
+}
+.btn::before {
+  content: ''; position: absolute; pointer-events: none;
+  left: 7%; right: 7%; top: 5%; height: 46%;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.06));
+}
+.btn:hover, .btn:focus-visible {
+  background: linear-gradient(180deg, #fff3a6 0%, #ffd23f 49%, #f2b600 51%, #ffdc5e 100%);
+  color: var(--ink); text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+  transform: translateY(-2px);
+  box-shadow: inset 0 1px 0 #fff, 0 calc(var(--u) * 4) 0 rgba(0, 0, 0, 0.25), 0 0 calc(var(--u) * 24) rgba(255, 220, 90, 0.85);
+}
+.btn:focus-visible, .mode-card:focus-visible { outline: calc(var(--u) * 4) solid #fff; outline-offset: calc(var(--u) * 4); }
+.btn.ghost { background: linear-gradient(180deg, rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.2)); color: var(--ink); text-shadow: none; }
+.left > .row .btn.ghost, #s-results .btn.ghost {   /* on the green: smoky glass, white text */
+  color: #fff; border-color: #fff;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(0, 0, 0, 0.10) 50%, rgba(0, 0, 0, 0.22) 100%);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+.left > .row .btn.ghost:hover { color: var(--ink); border-color: var(--gold); }
+.btn.small { font-size: calc(var(--u) * 18); padding: calc(var(--u) * 8) calc(var(--u) * 20); }
+.btn:disabled { opacity: 0.4; cursor: default; transform: none; }
+
+.modes { display: grid; grid-template-columns: 1fr 1fr; gap: calc(var(--u) * 20); }
+.mode-card {
+  text-align: left;
+  font-family: var(--ui);
+  background: var(--cream);
+  color: var(--slate);
+  border: calc(var(--u) * 4) solid var(--slate);
+  border-radius: calc(var(--u) * 26);
+  padding: calc(var(--u) * 22) calc(var(--u) * 26);
+  cursor: pointer;
+  display: flex; flex-direction: column; gap: calc(var(--u) * 4);
+  box-shadow: 0 calc(var(--u) * 10) 0 rgba(0, 0, 0, 0.15);
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+.mode-card:hover { transform: translateY(calc(var(--u) * -6)); box-shadow: 0 calc(var(--u) * 16) 0 rgba(0, 0, 0, 0.15); }
+.mode-card .big { font-family: var(--display); font-weight: 900; font-size: calc(var(--u) * 96); line-height: 0.9; color: var(--lime); -webkit-text-stroke: calc(var(--u) * 3) var(--slate); }
+.mode-card .label { font-family: var(--display); font-weight: 800; font-size: calc(var(--u) * 32); }
+.mode-card .sub { font-size: max(14px, calc(var(--u) * 18)); }
+.chip { font-style: normal; font-weight: 700; color: var(--ink); border: 2px solid var(--ink); border-radius: 999px; padding: 0 0.45em; }
+.chip.p1 { background: var(--p1); }
+.chip.p2 { background: var(--p2); }
+.b2state { margin-left: calc(var(--u) * 12); font-weight: 700; }
+
+/* ---------- the song, on an early-2000s MP3 player ----------
+ * Glossy white plastic, a green backlit screen, and a click wheel whose gold
+ * centre button starts the dance. Lying on its side so it fits the column. */
+.player {
+  display: flex; align-items: center; gap: calc(var(--u) * 26);
+  padding: calc(var(--u) * 22);
+  border: calc(var(--u) * 4) solid var(--slate);
+  border-radius: calc(var(--u) * 40);
+  background:
+    linear-gradient(115deg, rgba(255, 255, 255, 0.9) 0 18%, rgba(255, 255, 255, 0) 34%),   /* a gloss streak */
+    linear-gradient(180deg, #ffffff 0%, #eef0f2 45%, #cfd4d9 100%);
+  box-shadow:
+    inset 0 calc(var(--u) * 3) 0 #fff,
+    inset 0 calc(var(--u) * -6) 0 rgba(61, 66, 64, 0.14),
+    0 calc(var(--u) * 10) 0 rgba(0, 0, 0, 0.18),
+    0 0 0 calc(var(--u) * 7) rgba(255, 255, 255, 0.22),
+    0 calc(var(--u) * 18) calc(var(--u) * 40) rgba(10, 40, 0, 0.35);
+}
+/* the screen: black bezel, lime backlight */
+.lcd {
+  flex: 1; min-width: 0;
+  color: var(--ink);
+  border: calc(var(--u) * 7) solid #1d1f1e;
+  border-radius: calc(var(--u) * 14);
+  background:
+    linear-gradient(160deg, rgba(255, 255, 255, 0.45) 0 30%, rgba(255, 255, 255, 0) 31%),   /* glass glare */
+    linear-gradient(180deg, #eef9d6 0%, #cfeaa0 100%);
+  box-shadow: inset 0 calc(var(--u) * 2) calc(var(--u) * 8) rgba(0, 0, 0, 0.35);
+  padding: 0 0 calc(var(--u) * 12);
+  overflow: hidden;
+}
+.lcd-bar {
+  display: flex; align-items: center; gap: calc(var(--u) * 10);
+  padding: calc(var(--u) * 5) calc(var(--u) * 12);
+  font-weight: 700; font-size: max(12px, calc(var(--u) * 16));
+  background: linear-gradient(180deg, #b6dc6e 0%, #8ec43e 50%, #7cb82f 51%, #96cc4a 100%);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.25);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+.lcd-bar span:first-child { flex: 1; }
+.eq { display: flex; align-items: flex-end; gap: 2px; height: calc(var(--u) * 16); }
+.eq i { width: calc(var(--u) * 4); height: 60%; background: var(--ink); transform-origin: bottom; }
+.eq i:nth-child(2) { height: 100%; } .eq i:nth-child(3) { height: 40%; } .eq i:nth-child(4) { height: 80%; }
+.batt {
+  width: calc(var(--u) * 28); height: calc(var(--u) * 13);
+  border: 2px solid var(--ink); border-radius: 3px; position: relative;
+  background: linear-gradient(90deg, var(--ink) 0 75%, transparent 75%) 2px 2px / calc(100% - 4px) calc(100% - 4px) no-repeat;
+}
+.batt::after { content: ''; position: absolute; right: -5px; top: 25%; width: 3px; height: 50%; background: var(--ink); border-radius: 0 2px 2px 0; }
+.lcd-body { display: flex; gap: calc(var(--u) * 16); align-items: center; padding: calc(var(--u) * 14) calc(var(--u) * 14) calc(var(--u) * 10); }
+.cover {
+  width: calc(var(--u) * 132); aspect-ratio: 1; flex: none;
+  object-fit: cover;
+  border: 2px solid var(--ink); border-radius: calc(var(--u) * 4);
+  box-shadow: 0 calc(var(--u) * 4) calc(var(--u) * 8) rgba(0, 0, 0, 0.3);
+}
+.lcd-text { min-width: 0; }
+.lcd h3 { margin: 0; font-family: var(--display); font-weight: 800; font-size: calc(var(--u) * 40); line-height: 1.05; }
+.lcd-text p { margin: calc(var(--u) * 4) 0 0; font-size: max(13px, calc(var(--u) * 18)); }
+.lcd-text .artist { font-weight: 700; font-size: max(14px, calc(var(--u) * 22)); }
+.lcd-prog {
+  display: flex; align-items: center; gap: calc(var(--u) * 10);
+  padding: 0 calc(var(--u) * 14);
+  font-weight: 700; font-size: max(12px, calc(var(--u) * 15)); font-variant-numeric: tabular-nums;
+}
+.lcd-prog i { flex: 1; height: calc(var(--u) * 10); border: 1.5px solid var(--ink); border-radius: 99px; overflow: hidden; }
+.lcd-prog b { display: block; width: 4%; height: 100%; background: var(--ink); }
+.lcd .note { margin: calc(var(--u) * 8) calc(var(--u) * 14) 0; color: #8a1c1c; font-weight: 600; opacity: 1; }
+.lcd .note:empty { display: none; }
+/* the click wheel */
+.wheel {
+  position: relative; flex: none;
+  width: calc(var(--u) * 200); aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(circle at 50% 35%, #ffffff 0%, #eceff1 55%, #d3d8dc 100%);
+  border: calc(var(--u) * 2) solid #b5bcc1;
+  box-shadow: inset 0 calc(var(--u) * -4) calc(var(--u) * 8) rgba(0, 0, 0, 0.12), inset 0 calc(var(--u) * 3) 0 #fff;
+}
+.w-lbl {
+  position: absolute; color: #8a9196;
+  font-weight: 800; font-size: max(11px, calc(var(--u) * 15)); letter-spacing: 0.04em; line-height: 1;
+}
+.w-top    { top: 9%;    left: 50%; translate: -50% 0; }
+.w-bottom { bottom: 9%; left: 50%; translate: -50% 0; letter-spacing: -0.1em; }
+.w-left   { left: 7%;   top: 50%;  translate: 0 -50%; letter-spacing: -0.15em; }
+.w-right  { right: 7%;  top: 50%;  translate: 0 -50%; letter-spacing: -0.15em; }
+/* the centre button: a gold gel button with a play triangle */
+.hub {
+  position: absolute; left: 50%; top: 50%; translate: -50% -50%;
+  width: 40%; aspect-ratio: 1; border-radius: 50%;
+  border: calc(var(--u) * 3) solid var(--ink);
+  background: linear-gradient(180deg, #fff3a6 0%, #ffd23f 49%, #f2b600 51%, #ffdc5e 100%);
+  box-shadow: inset 0 1px 0 #fff, 0 calc(var(--u) * 3) 0 rgba(0, 0, 0, 0.25);
+  cursor: pointer; padding: 0;
+  transition: box-shadow 160ms ease, transform 120ms ease;
+}
+.hub::before {   /* glass highlight on the top half */
+  content: ''; position: absolute; left: 14%; right: 14%; top: 7%; height: 42%;
+  border-radius: 50% 50% 40% 40%;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.05));
+}
+.hub i {
+  position: absolute; left: 56%; top: 50%; translate: -50% -50%;
+  width: 34%; aspect-ratio: 0.9; background: var(--ink);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+.hub:hover, .hub:focus-visible { box-shadow: inset 0 1px 0 #fff, 0 calc(var(--u) * 3) 0 rgba(0, 0, 0, 0.25), 0 0 calc(var(--u) * 24) rgba(255, 220, 90, 0.95); }
+.hub:focus-visible { outline: calc(var(--u) * 4) solid var(--ink); outline-offset: calc(var(--u) * 4); }
+.check { display: flex; align-items: center; gap: 0.5em; font-weight: 600; cursor: pointer; }
+.check input { width: 1.1em; height: 1.1em; accent-color: var(--gold); }
+
+/* ---------- first screen: two dancers on the right ---------- */
+.hero {
+  position: absolute; right: 4vw; bottom: 0;
+  width: min(58vw, calc(var(--u) * 1080));
+  height: min(88vh, calc(var(--u) * 960));
+  pointer-events: none;
+}
+.hero-spot {
+  position: absolute; left: 50%; bottom: 8%;
+  width: 82%; aspect-ratio: 1;
+  transform: translateX(-50%);
+}
+/* the spotlight disc, drawn over the rays (::after paints after the child) */
+.hero-spot::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%;
+  background:
+    radial-gradient(circle at 42% 34%, rgba(255, 255, 255, 0.55) 0 8%, rgba(255, 255, 255, 0) 30%),
+    radial-gradient(circle, var(--tone) 0 52%, rgba(169, 220, 85, 0.85) 60%, rgba(169, 220, 85, 0) 71%);
+}
+/* Early-2000s dance-game sunburst: white and gold rays fanning out from
+ * behind the dancers, fading before they reach the edges. */
+.hero-rays {
+  position: absolute; inset: -75%;
+  border-radius: 50%;
+  background: repeating-conic-gradient(
+    rgba(255, 255, 255, 0.30) 0 5deg, rgba(255, 255, 255, 0) 5deg 15deg,
+    rgba(255, 210, 63, 0.28) 15deg 20deg, rgba(255, 255, 255, 0) 20deg 30deg);
+  -webkit-mask: radial-gradient(circle, #000 22%, rgba(0, 0, 0, 0) 66%);
+          mask: radial-gradient(circle, #000 22%, rgba(0, 0, 0, 0) 66%);
+}
+/* sparkles around the troupe: four-point stars like the poster's */
+.twinkle {
+  position: absolute; z-index: 3;
+  width: calc(var(--u) * 46); aspect-ratio: 1;
+  background: #fff;
+  clip-path: polygon(50% 0, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0 50%, 40% 40%);
+  filter: drop-shadow(0 0 calc(var(--u) * 8) rgba(255, 240, 170, 0.9));
+  opacity: 0.85;
+}
+.twinkle.t1 { left: 12%; top: 18%; }
+.twinkle.t2 { left: 80%; top: 10%; width: calc(var(--u) * 64); background: var(--gold); }
+.twinkle.t3 { left: 90%; top: 46%; width: calc(var(--u) * 30); }
+.twinkle.t4 { left: 4%;  top: 52%; width: calc(var(--u) * 34); background: var(--gold); }
+.twinkle.t5 { left: 64%; top: 4%;  width: calc(var(--u) * 26); }
+.twinkle.t6 { left: 28%; top: 6%;  width: calc(var(--u) * 38); background: var(--gold); }
+/* shading: the edges of the first screen fall into shadow, the stage glows */
+#s-connect::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse 75% 85% at 62% 55%, rgba(0, 0, 0, 0) 55%, rgba(12, 40, 0, 0.55) 100%);
+}
+.hero-dancer {
+  position: absolute; bottom: 0;
+  aspect-ratio: 0.64;
+  filter: drop-shadow(0 calc(var(--u) * 12) calc(var(--u) * 10) rgba(0, 0, 0, 0.25));
+  transition: opacity 400ms ease;
+}
+.hero:not(.ready) .hero-dancer { opacity: 0; }          /* until the poses are cut */
+/* --ink-x (set by app.js) = where she is across her own frame: this stands her
+ * body, not her frame, in the middle of the spotlight */
+.hero-dancer.b { height: 100%; left: 50%; translate: calc(var(--ink-x, 0.5) * -100%) 0; z-index: 2; }
+.hero-dancer.a { height: 70%; left: -9%; bottom: 7%; }
+.hero-dancer.c { height: 70%; right: -9%; bottom: 7%; }
+.hero-dancer.c img { transform: scaleX(-1); }          /* the line faces inwards */
+.hero-dancer img {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: contain; object-position: bottom center;
+}
+.hero-dancer .front, .hero-dancer .back { visibility: hidden; }
+
+/* ---------- two-player tug of war ---------- */
+#tug {
+  position: fixed; top: calc(var(--u) * 14); left: 50%; transform: translateX(-50%);
+  width: calc(var(--u) * 760);
+  display: flex; align-items: center; gap: calc(var(--u) * 14);
+  font: 700 calc(var(--u) * 16) var(--ui);
+  z-index: 3;
+}
+#tug .bar {
+  position: relative; flex: 1; height: calc(var(--u) * 16);
+  border-radius: 999px; background: var(--p2);
+  border: calc(var(--u) * 3) solid var(--ink);
+  box-shadow: 0 0 0 calc(var(--u) * 2) rgba(255, 255, 255, 0.5);
+}
+#tug .fill { position: absolute; inset: 0 auto 0 0; width: 50%; background: var(--p1); border-radius: 999px 0 0 999px; transition: width 250ms ease; }
+#tug .knot {
+  position: absolute; top: 50%; left: 50%;
+  width: calc(var(--u) * 38); height: calc(var(--u) * 38);
+  transform: translate(-50%, -50%);
+  object-fit: contain;
+  transition: left 250ms ease;
+  filter: drop-shadow(0 0 2px #000) drop-shadow(0 0 4px rgba(0, 0, 0, 0.6));
+}
+#tug .p1 { color: var(--p1); }
+#tug .p2 { color: var(--p2); }
+
+/* ---------- results ---------- */
+#s-results { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.results.solo { text-align: center; }
+.banner {
+  margin: 0;
+  font-family: var(--display); font-weight: 900; font-style: italic;
+  font-size: calc(var(--u) * 110); line-height: 1;
+  color: var(--gold);
+  -webkit-text-stroke: calc(var(--u) * 3) var(--ink);
+  paint-order: stroke fill;
+  text-shadow: 0 calc(var(--u) * 8) 0 rgba(0, 0, 0, 0.35);
+}
+.r-score { margin-top: calc(var(--u) * 24); font-family: var(--display); font-weight: 800; font-size: calc(var(--u) * 140); line-height: 1; }
+.r-score small { display: block; font: 600 calc(var(--u) * 24) var(--ui); opacity: 0.8; }
+.tally { display: flex; gap: calc(var(--u) * 16); justify-content: center; margin-top: calc(var(--u) * 32); }
+.tally div {
+  min-width: calc(var(--u) * 150);
+  background: rgba(0, 0, 0, 0.45);
+  border: calc(var(--u) * 2) solid rgba(255, 255, 255, 0.25);
+  border-radius: calc(var(--u) * 18);
+  padding: calc(var(--u) * 12) calc(var(--u) * 16);
+}
+.tally b { display: block; font-family: var(--display); font-weight: 800; font-size: calc(var(--u) * 48); }
+.tally span { font-size: calc(var(--u) * 17); opacity: 0.9; }
+.tally .P b { color: var(--gold); }
+.tally .M b { color: #b9bec4; }
+.acc { font-size: calc(var(--u) * 24); opacity: 0.9; margin: calc(var(--u) * 20) 0 0; }
+.r-buttons { margin-top: calc(var(--u) * 40); justify-content: center; }
+#s-results .btn.ghost { color: #fff; border-color: #fff; }
+#s-results .btn.ghost:hover { color: var(--ink); border-color: var(--gold); }
+
+.results.duo { position: fixed; inset: 0; display: grid; grid-template-columns: 1fr 1fr; }
+.results.duo ~ .r-buttons { position: fixed; bottom: calc(var(--u) * 60); left: 50%; transform: translateX(-50%); margin: 0; }
+.half {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; padding: calc(var(--u) * 40);
+  transition: background 500ms ease, filter 500ms ease;
+}
+.half.win.p1 { background: var(--p1); }
+.half.win.p2 { background: var(--p2); }
+.half.win { color: var(--ink); }                       /* light winners: dark text */
+.half.win .wins { color: var(--ink); text-shadow: 0 calc(var(--u) * 5) 0 rgba(0, 0, 0, 0.12); }
+.half.win .tally div { background: var(--ink); color: #fff; border-color: var(--ink); }
+.half.lose { background: rgba(60, 60, 60, 0.85); filter: grayscale(1); }
+.half.lose .who { opacity: 0.7; }
+.half.draw { background: rgba(0, 0, 0, 0.35); }
+.half .who { font: 700 calc(var(--u) * 26) var(--ui); }
+.half .wins { font-family: var(--display); font-weight: 900; font-style: italic; font-size: calc(var(--u) * 84); line-height: 1.05; margin: calc(var(--u) * 10) 0; color: #fff; text-shadow: 0 calc(var(--u) * 6) 0 rgba(0, 0, 0, 0.25); }
+.half .pts { font-family: var(--display); font-weight: 800; font-size: calc(var(--u) * 110); line-height: 1; }
+.half .tally div { min-width: calc(var(--u) * 120); }
+
+/* ---------- link status: small dot top right ---------- */
+#status {
+  position: fixed; top: calc(var(--u) * 16); right: calc(var(--u) * 18);
+  display: flex; flex-direction: column; align-items: flex-end; gap: calc(var(--u) * 6);
+  z-index: 5;
+  font: 600 max(12px, calc(var(--u) * 15)) var(--ui);
+}
+#status .link { display: flex; align-items: center; gap: calc(var(--u) * 8); }
+#status .dot { width: calc(var(--u) * 14); height: calc(var(--u) * 14); border-radius: 50%; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35); }
+#status .ok .dot { background: #39e36b; }
+#status .retry .dot { background: #ffb020; }
+#status .lost .dot { background: #ff3b3b; }
+#status .pill { padding: calc(var(--u) * 3) calc(var(--u) * 12); border-radius: 999px; color: var(--ink); }
+#status .retry .pill { background: #ffb020; }
+#status .lost .pill { background: #ff3b3b; color: #fff; }
+#status .tag { background: rgba(0, 0, 0, 0.45); padding: calc(var(--u) * 2) calc(var(--u) * 10); border-radius: 999px; }
+body.stage.duo #status { flex-direction: row; }
+
+#toast {
+  position: fixed; bottom: calc(var(--u) * 40); left: 50%; transform: translateX(-50%);
+  background: var(--ink); color: #fff; border: 3px solid var(--gold);
+  padding: calc(var(--u) * 12) calc(var(--u) * 26); border-radius: 999px;
+  font-weight: 600; z-index: 6;
+}
+
+/* ---------- engineer panel (D) ---------- */
+#eng {
+  position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 92vw);
+  background: rgba(12, 14, 12, 0.94); color: #dfe6da;
+  font: 13px/1.45 ui-monospace, Consolas, monospace;
+  padding: 14px 16px; overflow: auto; z-index: 10;
+  border-left: 3px solid var(--lime);
+}
+#eng header { display: flex; justify-content: space-between; margin-bottom: 10px; font-family: var(--ui); font-size: 15px; }
+#eng header span { opacity: 0.6; }
+#eng h4 { margin: 12px 0 4px; font-family: var(--ui); font-size: 13px; color: var(--tone); }
+#eng label { display: block; margin-bottom: 8px; }
+#eng input[type=range] { width: 100%; accent-color: var(--lime); }
+#eng .check { font-weight: 400; }
+#eng .eng-link { border: 1px solid #333; border-radius: 6px; padding: 6px 8px; margin-top: 8px; white-space: pre-wrap; }
+#eng .dt { display: flex; flex-wrap: wrap; gap: 4px; }
+#eng .dt span { padding: 1px 6px; border-radius: 4px; background: #222; }
+#eng .dt .P { color: var(--gold); }
+#eng .dt .S { color: #888; }
+#eng pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-size: 11px; max-height: 40vh; overflow: auto; }
+#eng pre .tx { color: #8fd3ff; }
+#eng pre .bad { color: #ff7b7b; }
+
+/* =====================================================================
+ * Motion. One count of the reel = 4 slots = 1.0526 s, so idle motion
+ * moves at the music's own pace. Nothing here runs for people who ask
+ * their system for reduced motion.
+ * ===================================================================== */
+:root { --count: 1052.6ms; }
+
+/* Mode cards: little dancers who step when you point at the card */
+.mode-card { position: relative; overflow: hidden; padding-right: calc(var(--u) * 84); }
+#b-2p { padding-right: calc(var(--u) * 128); }
+.mode-card .crew {
+  position: absolute; right: calc(var(--u) * 14); bottom: 0;
+  display: flex; align-items: flex-end; gap: calc(var(--u) * 2);
+  height: 78%;
+  pointer-events: none;
+}
+.mini {
+  display: block;
+  width: calc(var(--u) * 54); height: 100%;
+  background: var(--slate);
+  -webkit-mask: var(--dancer-down) bottom center / contain no-repeat;
+          mask: var(--dancer-down) bottom center / contain no-repeat;
+  opacity: 0.85;
+}
+.mini.p1 { background: var(--p1); }
+.mini.p2 { background: var(--p2); transform: scaleX(-1); }
+.crew:has(.p1) { filter: drop-shadow(1.5px 0 0 var(--ink)) drop-shadow(-1.5px 0 0 var(--ink)) drop-shadow(0 1.5px 0 var(--ink)) drop-shadow(0 -1.5px 0 var(--ink)); }
+.mini.p1, .mini.p2 { opacity: 1; }
+
+/* Shamrock wipe: a gold iris closes on a spinning shamrock, the screen
+ * changes underneath, and the iris opens again. */
+#wipe {
+  position: fixed; inset: 0; z-index: 8;
+  /* the poster's concentric rings, around the shamrock */
+  background: repeating-radial-gradient(circle at 50% 50%,
+    var(--gold) 0 calc(var(--u) * 150),
+    rgba(255, 255, 255, 0.7) calc(var(--u) * 150) calc(var(--u) * 156),
+    var(--gold) calc(var(--u) * 156) calc(var(--u) * 190));
+  clip-path: circle(0% at 50% 50%);
+  display: grid; place-items: center;
+  pointer-events: none;
+  visibility: hidden;
+}
+#wipe img { width: calc(var(--u) * 260); height: calc(var(--u) * 260); }
+
+/* Results: confetti shamrocks on the winner's side */
+#confetti { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 1; }
+#confetti img, .confetti-in img { position: absolute; top: -8vh; width: calc(var(--u) * 46); }
+.half { position: relative; overflow: hidden; }
+.half > :not(.confetti-in) { position: relative; z-index: 1; }   /* text above the falling shamrocks */
+.confetti-in { position: absolute; inset: 0; pointer-events: none; }
+#s-results .results.solo { position: relative; z-index: 2; }   /* confetti falls behind the solo score */
+#s-results .r-buttons { z-index: 3; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* The mascot steps in on the first screen, then bops on every count */
+  .logo, .logo-wrap { transform-origin: 50% 85%; }
+  #s-connect .logo-wrap { animation: step-in 900ms cubic-bezier(.2, 1.4, .4, 1) both, bop var(--count) ease-in-out 900ms infinite; }
+
+  /* Early-2000s shine: the sunburst turns slowly, the sparkles twinkle on the
+   * count, and a glint runs across the logo every two bars. */
+  .hero-rays { animation: spin calc(var(--count) * 32) linear infinite; }
+  .twinkle { animation: twinkle calc(var(--count) * 2) ease-in-out infinite; }
+  .twinkle.t2 { animation-delay: calc(var(--count) * -0.5); }
+  .twinkle.t3 { animation-delay: calc(var(--count) * -1); }
+  .twinkle.t4 { animation-delay: calc(var(--count) * -1.5); }
+  .twinkle.t5 { animation-delay: calc(var(--count) * -0.75); }
+  .twinkle.t6 { animation-delay: calc(var(--count) * -1.25); }
+  @keyframes twinkle {
+    0%, 100% { transform: scale(0.35) rotate(0deg); opacity: 0.25; }
+    50%      { transform: scale(1) rotate(45deg); opacity: 1; }
+  }
+  .logo-wrap::after { animation: glint calc(var(--count) * 8) ease-in-out 1200ms infinite; }
+  @keyframes glint {
+    0%   { background-position: 150% 0; }
+    15%  { background-position: -50% 0; }
+    100% { background-position: -50% 0; }
+  }
+  #s-mode .logo, #s-song .logo { animation: bop var(--count) ease-in-out infinite; }
+
+  /* A four-count step, one pose per count of the reel: stand, kick to the
+   * front, stand, kick behind, with a small hop on each kick. The middle
+   * dancer is half a step ahead of the two beside her, like a troupe. */
+  .hero { animation: rise 700ms cubic-bezier(.2, 1.2, .4, 1) 250ms both; }
+  .hero-dancer .stand { animation: p-stand calc(var(--count) * 4) steps(1) infinite; }
+  .hero-dancer .front { animation: p-front calc(var(--count) * 4) steps(1) infinite; }
+  .hero-dancer .back  { animation: p-back  calc(var(--count) * 4) steps(1) infinite; }
+  .hero-dancer        { animation: hop var(--count) cubic-bezier(.3, 0, .3, 1) infinite; }
+  .hero-dancer.a img, .hero-dancer.c img { animation-delay: calc(var(--count) * -2); }
+  @keyframes p-stand { 0% { visibility: visible; } 25% { visibility: hidden; } 50% { visibility: visible; } 75% { visibility: hidden; } }
+  @keyframes p-front { 0% { visibility: hidden; } 25% { visibility: visible; } 50% { visibility: hidden; } }
+  @keyframes p-back  { 0% { visibility: hidden; } 75% { visibility: visible; } }
+  /* the hop: up off the floor as the leg goes out, down for the next count */
+  @keyframes hop {
+    0%, 100% { transform: translateY(0); }
+    12%      { transform: translateY(calc(var(--u) * 6)); }
+    40%      { transform: translateY(calc(var(--u) * -26)); }
+    70%      { transform: translateY(0); }
+  }
+  @keyframes step-in {
+    0%   { transform: translateY(-60vh) rotate(-12deg); }
+    60%  { transform: translateY(0) scale(1.06, 0.9); }
+    80%  { transform: translateY(calc(var(--u) * -18)) scale(0.97, 1.04); }
+    100% { transform: none; }
+  }
+  @keyframes bop {
+    0%, 100% { transform: rotate(-2.5deg); }
+    25%      { transform: translateY(calc(var(--u) * -10)) rotate(0deg); }
+    50%      { transform: rotate(2.5deg); }
+    75%      { transform: translateY(calc(var(--u) * -10)) rotate(0deg); }
+  }
+
+  .mode-card:hover .mini, .mode-card:focus-visible .mini {
+    animation: kick calc(var(--count) / 2) steps(1) infinite;
+  }
+  .mode-card:hover .mini.p2, .mode-card:focus-visible .mini.p2 { animation-delay: calc(var(--count) / -4); }
+  @keyframes kick {
+    0%  { -webkit-mask-image: var(--dancer-down); mask-image: var(--dancer-down); }
+    50% { -webkit-mask-image: var(--dancer-kick); mask-image: var(--dancer-kick); }
+  }
+
+  /* Buttons squash when pressed, like a foot landing */
+  .btn:active, .mode-card:active { transform: translateY(2px) scale(0.97, 0.94); transition-duration: 40ms; }
+
+  /* The player's little equaliser bounces on the count; the hub squashes when pressed */
+  .eq i { animation: eq calc(var(--count) / 2) ease-in-out infinite alternate; }
+  .eq i:nth-child(2) { animation-delay: calc(var(--count) / -6); }
+  .eq i:nth-child(3) { animation-delay: calc(var(--count) / -3); }
+  .eq i:nth-child(4) { animation-delay: calc(var(--count) / -8); }
+  @keyframes eq { from { transform: scaleY(0.25); } to { transform: scaleY(1); } }
+  .hub:active { transform: scale(0.92); transition-duration: 40ms; }
+  .hub:hover i { animation: bop var(--count) ease-in-out infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Tug of war: the knot wobbles when the lead changes */
+  #tug .knot.wobble { animation: wobble 420ms ease-out; }
+  @keyframes wobble {
+    0%   { transform: translate(-50%, -50%) rotate(0) scale(1); }
+    30%  { transform: translate(-50%, -50%) rotate(-24deg) scale(1.3); }
+    65%  { transform: translate(-50%, -50%) rotate(12deg) scale(1.1); }
+    100% { transform: translate(-50%, -50%) rotate(0) scale(1); }
+  }
+
+  /* Results: banner stamps down, then the tallies pop in one by one */
+  #s-results.enter .banner, #s-results.enter .wins { animation: stamp 520ms cubic-bezier(.2, 1.5, .4, 1) 120ms both; }
+  #s-results.enter .tally div { animation: pop 380ms cubic-bezier(.2, 1.6, .4, 1) both; }
+  #s-results.enter .tally div:nth-child(1) { animation-delay: 1250ms; }
+  #s-results.enter .tally div:nth-child(2) { animation-delay: 1350ms; }
+  #s-results.enter .tally div:nth-child(3) { animation-delay: 1450ms; }
+  #s-results.enter .tally div:nth-child(4) { animation-delay: 1550ms; }
+  #s-results.enter .acc, #s-results.enter .r-buttons { animation: rise 400ms ease-out 1700ms both; }
+  #s-results.enter .half.win { animation: flood 700ms cubic-bezier(.6, 0, .2, 1) both; }
+  .half.p1.win { --from: 100% 50%; }
+  .half.p2.win { --from: 0% 50%; }
+  @keyframes stamp {
+    0%   { transform: scale(2.2) rotate(-8deg); opacity: 0; }
+    60%  { transform: scale(0.94) rotate(1deg); opacity: 1; }
+    100% { transform: none; }
+  }
+  @keyframes pop {
+    0%   { transform: scale(0.3) translateY(calc(var(--u) * 30)); opacity: 0; }
+    100% { transform: none; opacity: 1; }
+  }
+  @keyframes rise { from { transform: translateY(calc(var(--u) * 20)); opacity: 0; } }
+  @keyframes flood { from { clip-path: circle(0% at var(--from)); } to { clip-path: circle(150% at var(--from)); } }
+  #confetti img, .confetti-in img { animation: fall linear forwards; }
+  @keyframes fall {
+    0%   { transform: translateY(0) rotate(0); opacity: 1; }
+    85%  { opacity: 1; }
+    100% { transform: translateY(118vh) rotate(var(--turn)); opacity: 0; }
+  }
+}
