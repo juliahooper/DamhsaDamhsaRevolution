@@ -1,0 +1,302 @@
+/*
+ * mock-board.js - a pretend ESP32 for testing the page with no hardware.
+ *
+ * It speaks the real wire format (CRC frames, ids, acks, q, ts) and copies the
+ * firmware's rules: the reel1 chart, slot timing, the 45/90/135 ms windows,
+ * streak pop-ups, sevens segments and the battle tie-break. Its clock starts at
+ * a random number, like a board that booted a while ago, so the page's clock
+ * mapping is tested too. Lines arrive 1-6 ms late, like USB.
+ *
+ * Dance on the keyboard: A S K L = LB LF RF RB. A bot board (bot: true) dances
+ * by itself with a bit of human wobble; that is player 2 in the demo.
+ */
+(function () {
+  'use strict';
+  const DDR = (window.DDR = window.DDR || {});
+
+  /* firmware/main/app.h */
+  const SLOT_US = 263150, ANCHOR_US = 121600, START_LEAD_MS = 700, START_COUNT = 13;
+  const SKIP_MS = (START_COUNT - 1) * 4 * SLOT_US / 1000;   /* music starts at count 13 */
+  const WIN = [45, 90, 135], PTS = { P: 3, G: 2, O: 1 };
+  const STREAK_GREAT = 4, STREAK_BAD = 3, SEVENS_BONUS = 20;
+  const CUE_AHEAD_SLOTS = 16;
+
+  /* firmware/main/dance_reel1.c: counts 17-24 so far. AT(count, sub). */
+  const LB = 1, LF = 2, RF = 4, RB = 8;
+  const AT = (count, sub) => (count - 1) * 4 + sub;
+  function reel1Chart(lastCount) {
+    const steps = [];
+    for (let c = 17; c <= lastCount; c++) {
+      const odd = (c - 17) % 2 === 0;
+      steps.push({ slot: AT(c, 0), pads: odd ? RF : LF });
+      steps.push({ slot: AT(c, 1), pads: odd ? LF : RF });
+      steps.push({ slot: AT(c, 2), pads: odd ? RB : LB });
+    }
+    return steps;
+  }
+  const SEGMENTS = [
+    { first: AT(25, 0), last: AT(26, 2) },
+    { first: AT(29, 0), last: AT(30, 2) },
+  ];
+
+  function rate(dtMs) {
+    const a = Math.abs(dtMs);
+    return a <= WIN[0] ? 'P' : a <= WIN[1] ? 'G' : a <= WIN[2] ? 'O' : 'M';
+  }
+
+  /* battle.c: score, then more perfects, then fewer misses. */
+  function battleWinner(a, b) {
+    if (a.score !== b.score) return a.score > b.score ? 1 : -1;
+    if (a.p !== b.p) return a.p > b.p ? 1 : -1;
+    if (a.m !== b.m) return a.m < b.m ? 1 : -1;
+    return 0;
+  }
+
+  class MockBoard {
+    /* opts: { bot, longChart } */
+    constructor(opts) {
+      this.opts = opts || {};
+      this.onLine = () => {};
+      this.bootPerf = performance.now() - (20000 + Math.random() * 600000);
+      this.q = 0;
+      this.state = 'IDLE';
+      this.offset = 50;
+      this.players = 1;
+      this.peer = null;
+      this.seenIds = new Set();
+      this.timers = [];
+      this.chart = reel1Chart(this.opts.longChart ? 48 : 24);
+      this.lastSlot = this.chart[this.chart.length - 1].slot;
+      setInterval(() => this._stats(), 1000);
+      this._emit({ t: 'boot', reset: 'poweron' });
+      this._state();
+    }
+
+    now() { return performance.now() - this.bootPerf; }   /* device ms */
+
+    /* ---------- wire ---------- */
+
+    _emit(obj, tsMs) {
+      const msg = Object.assign({ t: obj.t, q: this.q++, ts: Math.floor(tsMs !== undefined ? tsMs : this.now()) }, obj);
+      const text = DDR.frame(msg);
+      /* 1-6 ms of USB delay, but always in order, like a real cable: one queue,
+       * one timer (browsers stretch nested timers, which could reorder lines). */
+      this.outQ = this.outQ || [];
+      this.outQ.push({ at: performance.now() + 1 + Math.random() * 5, text });
+      if (!this.pump) this._pump();
+    }
+
+    _pump() {
+      const now = performance.now();
+      while (this.outQ.length && this.outQ[0].at <= now) this.onLine(this.outQ.shift().text);
+      this.pump = this.outQ.length ? setTimeout(() => this._pump(), Math.max(0, this.outQ[0].at - now)) : null;
+    }
+
+    receive(text) {
+      const line = text.replace(/\n$/, '');
+      const c = DDR.parseLine(line);
+      if (!c || !c.id) return;                         /* bad frame: drop, page retries */
+      if (this.seenIds.has(c.id)) { this._emit({ t: 'ack', id: c.id, ok: true }); return; }
+      this.seenIds.add(c.id);
+      if (this.seenIds.size > 64) this.seenIds.delete(this.seenIds.values().next().value);
+      const err = this._handle(c);
+      this._emit(err ? { t: 'ack', id: c.id, ok: false, err } : { t: 'ack', id: c.id, ok: true });
+    }
+
+    _handle(c) {
+      switch (c.cmd) {
+        case 'hello': this._state(); return null;
+        case 'start':
+          if (c.song && c.song !== 'reel1') return 'bad_song';
+          if (this.state === 'PLAYING') return 'busy';
+          this.startRound();
+          return null;
+        case 'stop': this._end(true); return null;
+        case 'set':
+          if (c.key !== 'offset_ms') return 'bad_cmd';
+          if (this.state === 'PLAYING') return 'busy';
+          if (c.val < -200 || c.val > 200) return 'range';
+          this.offset = c.val; this._state(); return null;
+        case 'mode':
+          if (this.state === 'PLAYING') return 'busy';
+          if (c.players !== 1 && c.players !== 2) return 'range';
+          this.players = c.players; this._state(); return null;
+        case 'stress': return null;
+        default: return 'bad_cmd';
+      }
+    }
+
+    _state() {
+      this._emit({ t: 'state', s: this.state, song: 'reel1', off: this.offset, speed: 100, pl: this.players });
+    }
+
+    _stats() {
+      this._emit({ t: 'stats', lat: [38, 61, 12], drop: [0, 0], rx: [this.seenIds.size, 0], hwm: [1820, 1640], heap: 231044, stress: 0 });
+      if (this.peer) this._emit({ t: 'peer', up: 1, good: Math.floor(this.now() / 1000), bad: 0 });
+    }
+
+    /* ---------- a round ---------- */
+
+    startRound(t0) {
+      const leader = t0 === undefined;
+      if (leader) t0 = this.now() + START_LEAD_MS - SKIP_MS;   /* T0 is in the past */
+      this.battle = this.players === 2 && this.peer;
+      if (leader && this.battle) this.peer.startRound(t0 + this.bootPerf - this.peer.bootPerf);   /* pstart: same moment, their clock */
+      this.t0 = t0;
+      this.state = 'PLAYING';
+      this.score = 0;
+      this.tot = { p: 0, g: 0, o: 0, m: 0 };
+      this.streak = { hits: 0, misses: 0 };
+      this.judged = this.chart.map((s) => s.pads);        /* pads still to land per step */
+      this.failedSeg = SEGMENTS.map(() => false);
+      this.segDone = SEGMENTS.map(() => false);
+      this.theirScore = 0;
+      this.mine = this.theirs = null;
+      this._state();
+      this._emit({ t: 'go', t0: Math.floor(t0), slot_us: SLOT_US, anchor_us: ANCHOR_US, off: this.offset, speed: 100 });
+      /* like seq_start: join at the first slot that is still to come */
+      this.slot = Math.max(0, Math.ceil((this.now() - this.slotMs(0)) / (SLOT_US / 1000)));
+      this.cueNext = 0;
+      this.sweep = 0;
+      this._tick();
+      if (this.opts.bot) this._botPlan();
+    }
+
+    slotMs(slot) { return this.t0 + (ANCHOR_US + slot * SLOT_US) / 1000; }
+
+    _later(devMs, fn) {
+      const id = setTimeout(fn, Math.max(0, devMs - this.now()));
+      this.timers.push(id);
+    }
+
+    _tick() {
+      if (this.state !== 'PLAYING') return;
+      const slot = this.slot;
+      this._later(this.slotMs(slot), () => {
+        if (this.state !== 'PLAYING') return;
+        const tick = this.slotMs(slot);
+        if (slot % 4 === 0) this._emit({ t: 'beat', n: slot / 4 + 1 }, tick);
+        while (this.cueNext < this.chart.length && this.chart[this.cueNext].slot <= slot + CUE_AHEAD_SLOTS) {
+          const st = this.chart[this.cueNext++];
+          this._emit({ t: 'cue', m: st.pads, due: Math.floor(this.slotMs(st.slot)) }, tick);
+        }
+        this._sweepMisses();
+        if (slot >= this.lastSlot + 4) { this._end(false); return; }
+        this.slot++;
+        this._tick();
+      });
+    }
+
+    _expected(i) { return this.slotMs(this.chart[i].slot) + this.offset; }
+
+    _sweepMisses() {
+      const now = this.now();
+      while (this.sweep < this.chart.length && now > this._expected(this.sweep) + WIN[2]) {
+        const left = this.judged[this.sweep];
+        for (let z = 0; z < 4; z++) {
+          if (left & (1 << z)) {
+            this.tot.m++;
+            this._emit({ t: 'miss', z });
+            this._streak(false);
+            this._segMiss(this.chart[this.sweep].slot);
+          }
+        }
+        this.judged[this.sweep] = 0;
+        this.sweep++;
+        this._segCheck();
+      }
+    }
+
+    _segMiss(slot) {
+      SEGMENTS.forEach((s, i) => { if (slot >= s.first && slot <= s.last) this.failedSeg[i] = true; });
+    }
+
+    _segCheck() {
+      const passed = this.sweep < this.chart.length ? this.chart[this.sweep].slot : Infinity;
+      SEGMENTS.forEach((s, i) => {
+        if (this.segDone[i] || passed <= s.last) return;
+        this.segDone[i] = true;
+        const has = this.chart.some((st) => st.slot >= s.first && st.slot <= s.last);
+        if (has && !this.failedSeg[i]) {
+          this.score += SEVENS_BONUS;
+          this._emit({ t: 'popup', k: 'sevens' });
+        }
+      });
+    }
+
+    _streak(hit) {
+      const s = this.streak;
+      if (hit) {
+        s.misses = 0;
+        if (++s.hits >= STREAK_GREAT) { s.hits = 0; this._emit({ t: 'popup', k: 'great' }); }
+      } else {
+        s.hits = 0;
+        if (++s.misses >= STREAK_BAD) { s.misses = 0; this._emit({ t: 'popup', k: 'bad' }); }
+      }
+    }
+
+    /* A foot lands on square z (0..3) now. */
+    pad(z) {
+      if (this.state !== 'PLAYING') return;
+      const now = this.now();
+      let best = -1, bestDt = Infinity;
+      for (let i = this.sweep; i < this.chart.length; i++) {
+        const dt = now - this._expected(i);
+        if (dt < -WIN[2]) break;
+        if ((this.judged[i] & (1 << z)) && Math.abs(dt) <= WIN[2] && Math.abs(dt) < Math.abs(bestDt)) { best = i; bestDt = dt; }
+      }
+      if (best < 0) { this._emit({ t: 'hit', z, j: 'S', dt: 0, score: this.score }); return; }
+      this.judged[best] &= ~(1 << z);
+      const j = rate(bestDt);
+      this.score += PTS[j];
+      this.tot[j.toLowerCase()]++;
+      this._emit({ t: 'hit', z, j, dt: Math.round(bestDt), score: this.score });
+      this._streak(true);
+      if (this.battle && this.peer) {
+        this.peer.theirScore = this.score;
+        this.peer._emit({ t: 'battle', me: this.peer.score, them: this.score, res: 'live' });
+        this._emit({ t: 'battle', me: this.score, them: this.theirScore, res: 'live' });
+      }
+    }
+
+    _end(stopped) {
+      if (this.state !== 'PLAYING') return;
+      this.timers.forEach(clearTimeout);
+      this.timers = [];
+      this.state = 'RESULTS';
+      const squares = this.chart.reduce((n, s) => n + ((s.pads & 1) + ((s.pads >> 1) & 1) + ((s.pads >> 2) & 1) + ((s.pads >> 3) & 1)), 0);
+      const pts = this.tot.p * 3 + this.tot.g * 2 + this.tot.o;
+      const res = { score: this.score, p: this.tot.p, g: this.tot.g, o: this.tot.o, m: this.tot.m, acc: Math.round((100 * pts) / (3 * squares)) };
+      this._emit(Object.assign({ t: 'end' }, res));
+      this._state();
+      if (stopped) {
+        if (this.battle && this.peer) this.peer._end(true);
+        if (this.battle) this._emit({ t: 'battle', me: this.score, them: this.theirScore, res: 'none' });
+        return;
+      }
+      this.mine = res;
+      if (this.battle && this.peer) { this.peer.theirs = res; this.peer._finish(); this._finish(); }
+    }
+
+    _finish() {
+      if (!this.mine || !this.theirs) return;
+      const w = battleWinner(this.mine, this.theirs);
+      this._emit({ t: 'battle', me: this.mine.score, them: this.theirs.score, res: w > 0 ? 'win' : w < 0 ? 'lose' : 'draw' });
+    }
+
+    /* ---------- the bot: steps on every square, a bit early or late ---------- */
+    _botPlan() {
+      this.chart.forEach((st) => {
+        for (let z = 0; z < 4; z++) {
+          if (!(st.pads & (1 << z))) continue;
+          if (Math.random() < 0.08) continue;                       /* forgets one sometimes */
+          const wobble = (Math.random() + Math.random() + Math.random() - 1.5) * 70;
+          this._later(this.slotMs(st.slot) + this.offset + wobble, () => this.pad(z));
+        }
+      });
+    }
+  }
+
+  DDR.MockBoard = MockBoard;
+  DDR.battleWinner = battleWinner;
+})();
