@@ -10,7 +10,7 @@
 #include "driver/uart.h"
 
 #define UART           UART_NUM_0     /* the Firebeetle's USB-serial chip */
-#define HOST_LINE_MAX  160
+#define HOST_LINE_MAX  PROTO_LINE_MAX
 
 volatile uint32_t g_rx_good, g_rx_bad;
 
@@ -26,9 +26,7 @@ void host_rx_task(void *arg)
     ESP_ERROR_CHECK(uart_param_config(UART, &cfg));
     xEventGroupSetBits(g_alive, LINK_READY);          /* tx task may start now */
 
-    char line[HOST_LINE_MAX];
-    size_t len = 0;
-    bool overflow = false;
+    static line_rx_t lr;                              /* framing state (protocol.c) */
     uint8_t buf[64];
 
     for (;;) {
@@ -39,16 +37,10 @@ void host_rx_task(void *arg)
         if (more) n += uart_read_bytes(UART, buf + 1, more < sizeof buf - 1 ? more : sizeof buf - 1, 0);
 
         for (int i = 0; i < n; i++) {
-            char ch = buf[i];
-            if (ch == '\r') continue;
-            if (ch != '\n') {                         /* still inside a frame */
-                if (len < HOST_LINE_MAX - 1) line[len++] = ch;
-                else overflow = true;                 /* too long: junk this frame */
-                continue;
-            }
-            line[len] = 0;                            /* end of frame */
-            cmd_t c;
-            proto_result_t r = overflow ? PROTO_BAD_FRAME : proto_decode_cmd(line, &c);
+            line_result_t lres = line_rx_push(&lr, buf[i]);
+            if (lres == LINE_NONE) continue;          /* still inside a frame */
+            cmd_t c = { 0 };
+            proto_result_t r = lres == LINE_TOO_LONG ? PROTO_BAD_FRAME : proto_decode_cmd(lr.buf, &c);
             if (r == PROTO_BAD_FRAME) {
                 g_rx_bad++;                           /* drop it; host retries */
             } else {
@@ -59,8 +51,6 @@ void host_rx_task(void *arg)
                     post_event(&e);
                 }
             }
-            len = 0;
-            overflow = false;
         }
     }
 }

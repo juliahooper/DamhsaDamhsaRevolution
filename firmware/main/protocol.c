@@ -20,7 +20,41 @@ uint16_t crc16_ccitt(const uint8_t *d, size_t n)
     return crc;
 }
 
+line_result_t line_rx_push(line_rx_t *lr, char ch)
+{
+    if (ch == '\r') return LINE_NONE;
+    if (ch != '\n') {                                /* still inside a frame */
+        if (lr->len < PROTO_LINE_MAX - 1) lr->buf[lr->len++] = ch;
+        else lr->overflow = true;                    /* too long: junk this frame */
+        return LINE_NONE;
+    }
+    lr->buf[lr->len] = 0;                            /* end of frame */
+    line_result_t r = lr->overflow ? LINE_TOO_LONG : LINE_OK;
+    lr->len = 0;                                     /* next byte starts a new frame */
+    lr->overflow = false;
+    return r;
+}
+
 static const char *const STATE_NAMES[] = { "IDLE", "PLAYING", "RESULTS" };
+
+/* Frame tail shared by every message we send: "*" + CRC of the payload + "\n".
+ * n = payload length already in out. Returns the frame length, or 0 if it won't fit. */
+static size_t add_crc(char *out, int n, size_t cap)
+{
+    if (n < 0 || (size_t)n + 7 > cap) return 0;          /* would not fit: drop it */
+    uint16_t crc = crc16_ccitt((const uint8_t *)out, n);
+    n += snprintf(out + n, cap - n, "*%04X\n", crc);
+    return n;
+}
+
+/* Integrity check shared by every message we receive: split at the last '*'. */
+static bool crc_ok(const char *line)
+{
+    const char *star = strrchr(line, '*');
+    if (!star || strlen(star) < 5) return false;
+    uint16_t want = (uint16_t)strtoul(star + 1, NULL, 16);
+    return crc16_ccitt((const uint8_t *)line, star - line) == want;
+}
 
 size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
 {
@@ -35,8 +69,9 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
             : snprintf(out, cap, HDR ",\"id\":%u,\"ok\":false,\"err\":\"%s\"}", H("ack"), e->ack.id, e->ack.err);
         break;
     case EV_STATE:
-        n = snprintf(out, cap, HDR ",\"s\":\"%s\",\"song\":\"%s\",\"bpm\":%u,\"off\":%d}", H("state"),
-                     STATE_NAMES[e->state.state], g_songs[e->state.song].id, e->state.bpm, e->state.offset_ms);
+        n = snprintf(out, cap, HDR ",\"s\":\"%s\",\"song\":\"%s\",\"bpm\":%u,\"off\":%d,\"pl\":%u}", H("state"),
+                     STATE_NAMES[e->state.state], g_songs[e->state.song].id, e->state.bpm, e->state.offset_ms,
+                     e->state.players);
         break;
     case EV_BEAT:
         n = snprintf(out, cap, HDR ",\"n\":%d}", H("beat"), e->beat.n);
@@ -64,13 +99,51 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
         n = snprintf(out, cap, "{\"q\":%lu,\"ts\":%lu,%s", (unsigned long)seq,
                      (unsigned long)e->t_ms, e->raw + 1);
         break;
+    case EV_PEER:
+        n = snprintf(out, cap, HDR ",\"up\":%d,\"good\":%lu,\"bad\":%lu}", H("peer"), e->peer.up,
+                     (unsigned long)e->peer.good, (unsigned long)e->peer.bad);
+        break;
+    case EV_BATTLE:
+        n = snprintf(out, cap, HDR ",\"me\":%lu,\"them\":%lu,\"res\":\"%s\"}", H("battle"),
+                     (unsigned long)e->battle.me, (unsigned long)e->battle.them, e->battle.res);
+        break;
     default:
         return 0;
     }
-    if (n < 0 || (size_t)n + 7 > cap) return 0;          /* would not fit: drop it */
-    uint16_t crc = crc16_ccitt((const uint8_t *)out, n);
-    n += snprintf(out + n, cap - n, "*%04X\n", crc);
-    return n;
+    return add_crc(out, n, cap);
+}
+
+size_t proto_encode_peer(const peer_msg_t *m, char *out, size_t cap)
+{
+    if (cap < 8) return 0;
+    int n;
+    switch (m->type) {
+    case PM_HELLO:
+        n = snprintf(out, cap, "{\"t\":\"phello\"}");
+        break;
+    case PM_ACK:
+        n = snprintf(out, cap, "{\"t\":\"pack\",\"id\":%u,\"ok\":%d}", m->id, m->ok);
+        break;
+    case PM_START:
+        n = snprintf(out, cap, "{\"t\":\"pstart\",\"id\":%u,\"song\":%u,\"bpm\":%u,\"in\":%ld}",
+                     m->id, m->song, m->bpm, (long)m->in_us);
+        break;
+    case PM_SCORE:
+        n = snprintf(out, cap, "{\"t\":\"pscore\",\"score\":%lu,\"combo\":%u}",
+                     (unsigned long)m->score, m->combo);
+        break;
+    case PM_END:
+        n = snprintf(out, cap, "{\"t\":\"pend\",\"id\":%u,\"score\":%lu,\"p\":%u,\"g\":%u,\"m\":%u,"
+                     "\"mc\":%u,\"acc\":%u}", m->id, (unsigned long)m->res.score, m->res.perfect,
+                     m->res.good, m->res.miss, m->res.max_combo, m->res.acc_pct);
+        break;
+    case PM_STOP:
+        n = snprintf(out, cap, "{\"t\":\"pstop\",\"id\":%u}", m->id);
+        break;
+    default:
+        return 0;
+    }
+    return add_crc(out, n, cap);
 }
 
 /* --- tiny field readers: good enough for our flat, known messages --- */
@@ -104,11 +177,10 @@ static bool get_str(const char *json, const char *key, char *out, size_t cap)
 
 proto_result_t proto_decode_cmd(const char *line, cmd_t *out)
 {
+    memset(out, 0, sizeof *out);                     /* no stale fields, e.g. from_peer */
+
     /* 1. Integrity: split at the last '*', check the CRC. */
-    const char *star = strrchr(line, '*');
-    if (!star || strlen(star) < 5) return PROTO_BAD_FRAME;
-    uint16_t want = (uint16_t)strtoul(star + 1, NULL, 16);
-    if (crc16_ccitt((const uint8_t *)line, star - line) != want) return PROTO_BAD_FRAME;
+    if (!crc_ok(line)) return PROTO_BAD_FRAME;
 
     /* 2. Every command must carry an id so its ack can be matched. */
     long v;
@@ -137,6 +209,70 @@ proto_result_t proto_decode_cmd(const char *line, cmd_t *out)
     }
     if (!strcmp(cmd, "stress") && get_int(line, "on", &v)) {
         out->type = CMD_STRESS; out->arg = v; return PROTO_OK;
+    }
+    if (!strcmp(cmd, "mode") && get_int(line, "players", &v)) {
+        out->type = CMD_MODE; out->arg = v; return PROTO_OK;    /* game checks 1 or 2 */
+    }
+    return PROTO_BAD_CMD;
+}
+
+/* A field that must be there and must be in range, or the frame is refused. */
+static bool get_range(const char *json, const char *key, long lo, long hi, long *out)
+{
+    return get_int(json, key, out) && *out >= lo && *out <= hi;
+}
+
+proto_result_t proto_decode_peer(const char *line, peer_msg_t *out)
+{
+    memset(out, 0, sizeof *out);
+    if (!crc_ok(line)) return PROTO_BAD_FRAME;       /* noise or a floating RX pin */
+
+    char t[8];
+    long v;
+    if (!get_str(line, "t", t, sizeof t)) return PROTO_BAD_CMD;
+
+    /* Messages that need an ack carry an id 1..65535, the same rule as the host. */
+    bool needs_id = !strcmp(t, "pstart") || !strcmp(t, "pend") || !strcmp(t, "pstop") ||
+                    !strcmp(t, "pack");
+    if (needs_id) {
+        if (!get_range(line, "id", 1, 65535, &v)) return PROTO_BAD_CMD;
+        out->id = (uint16_t)v;
+    }
+
+    if (!strcmp(t, "phello")) { out->type = PM_HELLO; return PROTO_OK; }
+    if (!strcmp(t, "pstop"))  { out->type = PM_STOP;  return PROTO_OK; }
+    if (!strcmp(t, "pack")) {
+        if (!get_range(line, "ok", 0, 1, &v)) return PROTO_BAD_CMD;
+        out->type = PM_ACK; out->ok = v;
+        return PROTO_OK;
+    }
+    if (!strcmp(t, "pstart")) {
+        long song, bpm, in;
+        /* Validate everything (L15): never start on a song or tempo we don't have.
+         * "in" is at most 1 s: a stale start from long ago is refused, not obeyed. */
+        if (!get_range(line, "song", 0, g_n_songs - 1, &song) ||
+            !get_range(line, "bpm", 60, 200, &bpm) ||
+            !get_range(line, "in", 0, 1000000, &in)) return PROTO_BAD_CMD;
+        out->type = PM_START; out->song = song; out->bpm = bpm; out->in_us = in;
+        return PROTO_OK;
+    }
+    if (!strcmp(t, "pscore")) {
+        long score, combo;
+        if (!get_range(line, "score", 0, 0x7FFFFFFF, &score) ||
+            !get_range(line, "combo", 0, 65535, &combo)) return PROTO_BAD_CMD;
+        out->type = PM_SCORE; out->score = score; out->combo = combo;
+        return PROTO_OK;
+    }
+    if (!strcmp(t, "pend")) {
+        long s, p, g, m, mc, acc;
+        if (!get_range(line, "score", 0, 0x7FFFFFFF, &s) ||
+            !get_range(line, "p", 0, 65535, &p) || !get_range(line, "g", 0, 65535, &g) ||
+            !get_range(line, "m", 0, 65535, &m) || !get_range(line, "mc", 0, 65535, &mc) ||
+            !get_range(line, "acc", 0, 100, &acc)) return PROTO_BAD_CMD;
+        out->type = PM_END;
+        out->res = (round_result_t){ .score = s, .perfect = p, .good = g, .miss = m,
+                                     .max_combo = mc, .acc_pct = acc };
+        return PROTO_OK;
     }
     return PROTO_BAD_CMD;
 }

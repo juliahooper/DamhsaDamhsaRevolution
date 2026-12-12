@@ -24,14 +24,21 @@ enum { Z_LH = 0, Z_LT = 1, Z_RT = 2, Z_RH = 3 };   /* left heel/toe, right toe/h
 #define PIN_PROBE_ISR  18                          /* [SCK]  scope: high while pad ISR runs */
 #define PIN_PROBE_JUDGE 19                         /* [MISO] scope: pulse when judgement done */
 #define PIN_PROBE_BEAT 23                          /* [MOSI] scope: toggles every beat tick */
+/* Board-to-board link (two-player). UART2 is routed to these pins by the GPIO
+ * matrix (L11). Wires CROSS: our TX -> their RX, their TX -> our RX, GND-GND. */
+#define PIN_PEER_TX    22                          /* [SCL] output                        */
+#define PIN_PEER_RX    35                          /* input-only pin: can never drive back */
 
 /* ---------- Task priorities (higher number = more urgent, L5) ----------
  * Deadline-monotonic: shortest deadline gets the highest priority (L8). */
 #define PRIO_SEQ       20   /* buzzer + cue LEDs, deadline 2 ms (audible)   */
 #define PRIO_JUDGE     18   /* score a step, deadline 10 ms (feels instant) */
 #define PRIO_GAME      14   /* commands + state machine, deadline 50 ms     */
-#define PRIO_HOST_RX    7   /* soft real-time from here down                */
+#define PRIO_PEER_RX    8   /* soft real-time from here down. Above host_rx:
+                               its arrival time sets the two-board start     */
+#define PRIO_HOST_RX    7
 #define PRIO_HOST_TX    6
+#define PRIO_PEER_TX    5   /* scores to the other board: nothing waits on it */
 #define PRIO_MONITOR    3
 #define PRIO_CLOUD      2
 #define PRIO_BURNER    10   /* stress test only: above comms, below RT      */
@@ -53,6 +60,16 @@ enum { Z_LH = 0, Z_LT = 1, Z_RT = 2, Z_RH = 3 };   /* left heel/toe, right toe/h
 #define WIN_GOOD_US       120000   /* normal:   +-120 ms -> Go maith          */
 #endif
 
+/* Two-player link timing (L8: every number here is on the timing slide) */
+#define PEER_BAUD         115200   /* 10 bits per byte -> 86.8 us per byte on the wire  */
+#define PEER_LEAD_US      300000   /* both boards start 300 ms after start is pressed:
+                                      room for the frame (~5 ms) + 3 retries (150 ms)  */
+#define PEER_RX_FIXED_US     200   /* rx timeout (1 symbol) + task wake-up. TUNE from
+                                      the logic analyser (Blaithin), not a guess        */
+#define PEER_RETRY_MS         50   /* resend a frame that needs an ack after 50 ms ...  */
+#define PEER_RETRIES           3   /* ... up to 3 times, then give up (L15)             */
+#define PEER_TIMEOUT_US  3000000   /* no frame for 3 s = peer lost, play solo (L12)     */
+
 /* ---------- Messages into the judge (one queue = active object, L10) ---------- */
 typedef enum { JQ_HIT, JQ_TICK, JQ_START, JQ_END } jq_type_t;
 typedef struct {
@@ -64,32 +81,67 @@ typedef struct {
     uint8_t   song;      /* JQ_START                                */
 } jq_msg_t;
 
-/* ---------- Commands into the game task (host, button, sequencer) ---------- */
+/* One dancer's final result: the judge makes it, the screen and the other board get it. */
+typedef struct {
+    uint32_t score;
+    uint16_t perfect, good, miss, max_combo;
+    uint8_t  acc_pct;
+} round_result_t;
+
+/* ---------- Commands into the game task (host, button, sequencer, judge, PEER) ----------
+ * Messages from the other board arrive on the SAME queue as host commands (L10),
+ * so the game state machine is the one place that decides what to do with them. */
 typedef enum { CMD_HELLO, CMD_START, CMD_STOP, CMD_SET_BPM, CMD_SET_OFFSET,
-               CMD_STRESS, CMD_SONG_DONE } cmd_type_t;
+               CMD_STRESS, CMD_SONG_DONE, CMD_MODE,
+               CMD_RESULT,                               /* judge: my final result      */
+               CMD_PEER_START, CMD_PEER_ACK, CMD_PEER_SCORE,   /* from the other board  */
+               CMD_PEER_END, CMD_PEER_STOP } cmd_type_t;
 typedef struct {
     cmd_type_t type;
-    int32_t    arg;      /* song index, bpm, offset in ms, on/off */
-    uint16_t   id;       /* host's id, echoed in the ack; 0 = local */
+    int32_t    arg;       /* song index, bpm, offset in ms, on/off, players */
+    uint16_t   id;        /* sender's id, echoed in the ack; 0 = local, no ack */
+    bool       from_peer; /* came over the board link: the ack goes back there */
+    union {                                               /* extra data, by type */
+        struct { uint16_t bpm; int64_t first_tick_us; } start;  /* CMD_PEER_START */
+        struct { uint16_t id; bool ok; } ack;                   /* CMD_PEER_ACK   */
+        uint32_t       score;                                   /* CMD_PEER_SCORE */
+        round_result_t res;                       /* CMD_RESULT, CMD_PEER_END */
+    };
 } cmd_t;
+
+/* ---------- Messages to the other board (peer_tx task sends them) ---------- */
+typedef enum { PM_HELLO, PM_ACK, PM_START, PM_SCORE, PM_END, PM_STOP } peer_type_t;
+typedef struct {
+    peer_type_t type;
+    uint16_t id;          /* START/END/STOP: non-zero, must be acked. ACK: the id acked */
+    bool     ok;          /* ACK: false = refused (busy, solo, bad song)               */
+    uint8_t  song;        /* START                                                     */
+    uint16_t bpm;         /* START                                                     */
+    int32_t  in_us;       /* START on the wire: first tick is this long after sending  */
+    int64_t  first_tick_us; /* START, sender only: local time of the first count-in tick */
+    uint32_t score;       /* SCORE                                                     */
+    uint16_t combo;       /* SCORE                                                     */
+    round_result_t res;   /* END                                                       */
+} peer_msg_t;
 
 /* ---------- Events out to the host (tagged union, L10) ---------- */
 typedef enum { EV_ACK, EV_STATE, EV_BEAT, EV_CUE, EV_HIT, EV_MISS,
-               EV_END, EV_FAULT, EV_RAW } ev_type_t;
+               EV_END, EV_FAULT, EV_RAW, EV_PEER, EV_BATTLE } ev_type_t;
 typedef struct {
     ev_type_t type;
     uint32_t  t_ms;                                    /* device time */
     union {
         struct { uint16_t id; bool ok; const char *err; } ack;
-        struct { uint8_t state, song; uint16_t bpm; int16_t offset_ms; } state;
+        struct { uint8_t state, song; uint16_t bpm; int16_t offset_ms; uint8_t players; } state;
         struct { int16_t n; } beat;
         struct { uint8_t mask; uint32_t due_ms; } cue;
         struct { uint8_t zone; char j; int16_t dt_ms; uint32_t score;
                  uint16_t combo; bool stamp; } hit;
         struct { uint8_t zone; } miss;
-        struct { uint32_t score; uint16_t perfect, good, miss, max_combo;
-                 uint8_t acc_pct; } end;
+        round_result_t end;
         struct { const char *code; uint8_t zone; } fault;
+        struct { bool up; uint32_t good, bad; } peer;            /* link status   */
+        struct { uint32_t me, them; const char *res; } battle;   /* live/win/lose/draw/none */
         char raw[160];                                 /* pre-built JSON (stats) */
     };
 } event_t;
@@ -111,6 +163,7 @@ typedef struct {
 extern QueueHandle_t     g_judge_q;   /* pad ISR + sequencer -> judge   */
 extern QueueHandle_t     g_cmd_q;     /* host_rx, button, seq -> game   */
 extern QueueHandle_t     g_event_q;   /* everyone -> host_tx            */
+extern QueueHandle_t     g_peer_q;    /* game, judge, monitor -> peer_tx */
 extern SemaphoreHandle_t g_snap_mtx;
 extern snapshot_t        g_snap;
 extern EventGroupHandle_t g_alive;    /* watchdog check-in bits (L12)   */
@@ -119,7 +172,10 @@ extern EventGroupHandle_t g_alive;    /* watchdog check-in bits (L12)   */
 #define ALIVE_GAME  (1 << 2)
 #define ALIVE_TX    (1 << 3)
 #define ALIVE_ALL   (ALIVE_SEQ | ALIVE_JUDGE | ALIVE_GAME | ALIVE_TX)
+#define PEER_UP     (1 << 5)     /* other board heard in the last 3 s          */
+#define PEER_READY  (1 << 6)     /* start signal: UART2 driver installed (L12) */
 #define LINK_READY  (1 << 7)     /* start signal: UART driver installed (L12) */
+/* PEER_* are NOT in ALIVE_ALL: losing the other board must never reset ours. */
 
 extern volatile uint32_t g_drops_rt;  /* events dropped by RT tasks (by design) */
 extern volatile uint32_t g_drops_hit; /* pad hits lost: must stay 0 (prove it)  */
@@ -131,12 +187,20 @@ static inline void post_event(const event_t *e)
     if (xQueueSend(g_event_q, e, 0) != pdTRUE) g_drops_rt++;
 }
 
+/* Same rule for the other board: zero timeout, count the drop, never wait. */
+static inline void post_peer(const peer_msg_t *m)
+{
+    if (xQueueSend(g_peer_q, m, 0) != pdTRUE) g_drops_rt++;
+}
+
 /* Task entry points */
 void seq_task(void *arg);
 void judge_task(void *arg);
 void game_task(void *arg);
 void host_rx_task(void *arg);
 void host_tx_task(void *arg);
+void peer_rx_task(void *arg);
+void peer_tx_task(void *arg);
 void monitor_task(void *arg);
 void cloud_task(void *arg);
 void cloud_push_result(uint32_t score, uint8_t acc_pct);
