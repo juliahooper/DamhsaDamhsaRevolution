@@ -19,11 +19,14 @@ static const song_t   *s_song;
 static uint32_t        s_period_us;
 static int32_t         s_offset_us;
 static volatile bool   s_running;
+static bool            s_melody;          /* two-player: only the round's leader plays the tune */
 static int32_t         s_sub;             /* negative during the count-in */
 static int64_t         s_t0_us;           /* time of sub 0 */
 static uint16_t        s_cue_idx, s_led_idx;   /* chart cursors */
 
-void seq_start(uint8_t song, uint16_t bpm, int16_t offset_ms)
+/* first_tick_us = 0: start now (first count-in click one period from now).
+ * Otherwise the first count-in click lands exactly at that esp_timer time. */
+void seq_start_at(uint8_t song, uint16_t bpm, int16_t offset_ms, int64_t first_tick_us, bool melody)
 {
     /* Written before the timer starts, so the first tick sees complete data. */
     s_song      = &g_songs[song];
@@ -31,8 +34,15 @@ void seq_start(uint8_t song, uint16_t bpm, int16_t offset_ms)
     s_offset_us = offset_ms * 1000;
     s_sub       = -(COUNTDOWN_BEATS * s_song->subs_per_beat) - 1;
     s_cue_idx = s_led_idx = 0;
+    s_melody    = melody;
     s_running   = true;
-    beat_clock_start(s_period_us);
+    if (first_tick_us) beat_clock_start_at(s_period_us, first_tick_us);
+    else               beat_clock_start(s_period_us);
+}
+
+void seq_start(uint8_t song, uint16_t bpm, int16_t offset_ms)
+{
+    seq_start_at(song, bpm, offset_ms, 0, true);       /* single-player: as before */
 }
 
 void seq_stop(void)
@@ -68,7 +78,7 @@ static void on_tick(int64_t tick_us)
             buzzer_click(s_sub == -(COUNTDOWN_BEATS * spb) ? 1760 : 880, 40);
     } else if (s_sub < s->len_subs) {
         uint8_t n = s->melody[s_sub];
-        if (n != N_HOLD) buzzer_note(g_note_hz[n]);
+        if (s_melody && n != N_HOLD) buzzer_note(g_note_hz[n]);   /* follower: silent */
     } else {
         buzzer_note(0);
     }
