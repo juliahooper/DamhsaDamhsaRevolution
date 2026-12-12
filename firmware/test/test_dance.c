@@ -32,6 +32,10 @@ static void test_timing(void)
     puts("-- speed (spec 6): slot length scales, v1 is 100 %");
     CHECK(slot_us_at(SLOT_US, 100) == 263150);
     CHECK(slot_us_at(SLOT_US, 50)  == 526300);
+    /* the music starts at count 13: 12 counts (48 slots) into the MP3 */
+    CHECK(count_skip_us(13, SLOT_US) == 12631200);
+    CHECK(count_skip_us(9, SLOT_US) == 8420800);
+    CHECK(count_skip_us(1, SLOT_US) == 0);
 }
 
 static void test_chart(void)

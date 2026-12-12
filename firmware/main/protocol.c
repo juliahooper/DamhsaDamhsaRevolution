@@ -106,9 +106,10 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
         n = snprintf(out, cap, HDR ",\"me\":%lu,\"them\":%lu,\"res\":\"%s\"}", H("battle"),
                      (unsigned long)e->battle.me, (unsigned long)e->battle.them, e->battle.res);
         break;
-    case EV_GO:    /* spec 7: the page plays MP3 position 0 at device time t0 */
-        n = snprintf(out, cap, HDR ",\"t0\":%lu,\"slot_us\":%lu,\"anchor_us\":%lu,\"off\":%d,\"speed\":%u}",
-                     H("go"), (unsigned long)e->go.t0_ms, (unsigned long)e->go.slot_us,
+    case EV_GO:    /* spec 7: MP3 position 0 is at device time t0 (in the past: the
+                      page joins part-way, at START_COUNT) */
+        n = snprintf(out, cap, HDR ",\"t0\":%ld,\"slot_us\":%lu,\"anchor_us\":%lu,\"off\":%d,\"speed\":%u}",
+                     H("go"), (long)e->go.t0_ms, (unsigned long)e->go.slot_us,
                      (unsigned long)ANCHOR_US, e->go.offset_ms, e->go.speed_pct);
         break;
     case EV_POPUP: /* spec 4.4: the page owns the words; we only say which one */
