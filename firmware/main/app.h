@@ -15,7 +15,7 @@
 
 /* ---------- Pins (Firebeetle ESP32 silkscreen label in brackets) ---------- */
 #define N_ZONES        4
-enum { Z_LH = 0, Z_LT = 1, Z_RT = 2, Z_RH = 3 };   /* left heel/toe, right toe/heel */
+/* Zone = square index 0..3 (LB, LF, RF, RB): see dance.h for the names and colours. */
 #define PAD_PINS       { 25, 26, 27, 13 }          /* [D2 D3 D4 D7] foil pads, pull-up */
 #define LED_PINS       { 16, 17, 4, 5 }            /* [DI LRCK DO D8] LEDs via 220R */
 #define PIN_BUZZER     14                          /* [BCLK] passive buzzer, LEDC PWM */
@@ -23,7 +23,7 @@ enum { Z_LH = 0, Z_LT = 1, Z_RT = 2, Z_RH = 3 };   /* left heel/toe, right toe/h
 #define PIN_HEARTBEAT  2                           /* [D9] on-board LED */
 #define PIN_PROBE_ISR  18                          /* [SCK]  scope: high while pad ISR runs */
 #define PIN_PROBE_JUDGE 19                         /* [MISO] scope: pulse when judgement done */
-#define PIN_PROBE_BEAT 23                          /* [MOSI] scope: toggles every beat tick */
+#define PIN_PROBE_BEAT 23                          /* [MOSI] scope: toggles every slot tick */
 /* Board-to-board link (two-player). UART2 is routed to these pins by the GPIO
  * matrix (L11). Wires CROSS: our TX -> their RX, their TX -> our RX, GND-GND. */
 #define PIN_PEER_TX    22                          /* [SCL] output                        */
@@ -31,7 +31,7 @@ enum { Z_LH = 0, Z_LT = 1, Z_RT = 2, Z_RH = 3 };   /* left heel/toe, right toe/h
 
 /* ---------- Task priorities (higher number = more urgent, L5) ----------
  * Deadline-monotonic: shortest deadline gets the highest priority (L8). */
-#define PRIO_SEQ       20   /* buzzer + cue LEDs, deadline 2 ms (audible)   */
+#define PRIO_SEQ       20   /* slot clock + cue LEDs, deadline 2 ms         */
 #define PRIO_JUDGE     18   /* score a step, deadline 10 ms (feels instant) */
 #define PRIO_GAME      14   /* commands + state machine, deadline 50 ms     */
 #define PRIO_PEER_RX    8   /* soft real-time from here down. Above host_rx:
@@ -48,22 +48,30 @@ enum { Z_LH = 0, Z_LT = 1, Z_RT = 2, Z_RH = 3 };   /* left heel/toe, right toe/h
 #define CORE_RT    1        /* real-time work on core 1 ...                 */
 #define CORE_COMMS 0        /* ... USB, Wi-Fi, MQTT on core 0 (spec stretch) */
 
-/* ---------- Timing ---------- */
+/* ---------- Pads ---------- */
 #define DEBOUNCE_US        40000   /* pad must be steady for 40 ms before a new press (L6) */
-#define WIN_PERFECT_US     50000   /* +-50 ms  -> Ar fheabhas                 */
-#define STAMP_US           30000   /* heel + toe within 30 ms = stamp bonus   */
-#define COUNTDOWN_BEATS        4
-#define SLOWDOWN               4   /* practice speed: 1 = normal, 2 = half, 4 = quarter */
-#if SLOWDOWN > 1
-#define WIN_GOOD_US       300000   /* practice: +-300 ms -> Go maith          */
-#else
-#define WIN_GOOD_US       120000   /* normal:   +-120 ms -> Go maith          */
-#endif
+
+/* ===== Timing (DANCE_SPEC 1, 5). Measured from the MP3: tune here, never in the logic ===== */
+#define SLOT_US            263150   /* one 1 / e / & / a slot                       */
+#define ANCHOR_US          121600   /* count 1 in the MP3                           */
+#define OFFSET_MS_DEFAULT      50   /* hearing delay; also settable from the web UI */
+#define SPEED_PCT_DEFAULT     100   /* v1: one level at 100 %. v2: Easy mode        */
+#define START_LEAD_MS        1000   /* start -> MP3 position 0 (T0): time for the page
+                                       (and the other board) to hear about it        */
+
+/* ===== Scoring (DANCE_SPEC 4, 5) ===== */
+#define WIN_PERFECT_MS         45
+#define WIN_GOOD_MS            90
+#define WIN_OK_MS             135   /* further off = Miss                           */
+#define PTS_PERFECT             3
+#define PTS_GOOD                2
+#define PTS_OK                  1
+#define SEVENS_BONUS           20
+#define STREAK_GREAT            4   /* hits in a row   -> happy tone + "Great!"      */
+#define STREAK_BAD              3   /* misses in a row -> sad tone  + "Bad!"        */
 
 /* Two-player link timing (L8: every number here is on the timing slide) */
 #define PEER_BAUD         115200   /* 10 bits per byte -> 86.8 us per byte on the wire  */
-#define PEER_LEAD_US      300000   /* both boards start 300 ms after start is pressed:
-                                      room for the frame (~5 ms) + 3 retries (150 ms)  */
 #define PEER_RX_FIXED_US     200   /* rx timeout (1 symbol) + task wake-up. TUNE from
                                       the logic analyser (Blaithin), not a guess        */
 #define PEER_RETRY_MS         50   /* resend a frame that needs an ack after 50 ms ...  */
@@ -74,35 +82,34 @@ enum { Z_LH = 0, Z_LT = 1, Z_RT = 2, Z_RH = 3 };   /* left heel/toe, right toe/h
 typedef enum { JQ_HIT, JQ_TICK, JQ_START, JQ_END } jq_type_t;
 typedef struct {
     jq_type_t type;
-    uint8_t   zone;      /* JQ_HIT                                  */
-    int64_t   t_us;      /* HIT: ISR timestamp, START: time of sub 0 */
-    uint32_t  period_us; /* JQ_START                                */
-    int32_t   offset_us; /* JQ_START: calibration offset            */
-    uint8_t   song;      /* JQ_START                                */
+    uint8_t   zone;      /* JQ_HIT                                          */
+    int64_t   t_us;      /* HIT: ISR timestamp. START: T0 = MP3 position 0  */
+    uint32_t  slot_us;   /* JQ_START: length of one slot at this speed      */
+    int32_t   offset_us; /* JQ_START: hearing delay, added to every step    */
 } jq_msg_t;
 
 /* One dancer's final result: the judge makes it, the screen and the other board get it. */
 typedef struct {
     uint32_t score;
-    uint16_t perfect, good, miss, max_combo;
-    uint8_t  acc_pct;
+    uint16_t perfect, good, ok, miss;
+    uint8_t  acc_pct;        /* points earned / points possible */
 } round_result_t;
 
 /* ---------- Commands into the game task (host, button, sequencer, judge, PEER) ----------
  * Messages from the other board arrive on the SAME queue as host commands (L10),
  * so the game state machine is the one place that decides what to do with them. */
-typedef enum { CMD_HELLO, CMD_START, CMD_STOP, CMD_SET_BPM, CMD_SET_OFFSET,
+typedef enum { CMD_HELLO, CMD_START, CMD_STOP, CMD_SET_OFFSET,
                CMD_STRESS, CMD_SONG_DONE, CMD_MODE,
                CMD_RESULT,                               /* judge: my final result      */
                CMD_PEER_START, CMD_PEER_ACK, CMD_PEER_SCORE,   /* from the other board  */
                CMD_PEER_END, CMD_PEER_STOP } cmd_type_t;
 typedef struct {
     cmd_type_t type;
-    int32_t    arg;       /* song index, bpm, offset in ms, on/off, players */
+    int32_t    arg;       /* offset in ms, on/off, players */
     uint16_t   id;        /* sender's id, echoed in the ack; 0 = local, no ack */
     bool       from_peer; /* came over the board link: the ack goes back there */
     union {                                               /* extra data, by type */
-        struct { uint16_t bpm; int64_t first_tick_us; } start;  /* CMD_PEER_START */
+        struct { uint8_t speed_pct; int64_t t0_us; } start;     /* CMD_PEER_START */
         struct { uint16_t id; bool ok; } ack;                   /* CMD_PEER_ACK   */
         uint32_t       score;                                   /* CMD_PEER_SCORE */
         round_result_t res;                       /* CMD_RESULT, CMD_PEER_END */
@@ -114,49 +121,45 @@ typedef enum { PM_HELLO, PM_ACK, PM_START, PM_SCORE, PM_END, PM_STOP } peer_type
 typedef struct {
     peer_type_t type;
     uint16_t id;          /* START/END/STOP: non-zero, must be acked. ACK: the id acked */
-    bool     ok;          /* ACK: false = refused (busy, solo, bad song)               */
-    uint8_t  song;        /* START                                                     */
-    uint16_t bpm;         /* START                                                     */
-    int32_t  in_us;       /* START on the wire: first tick is this long after sending  */
-    int64_t  first_tick_us; /* START, sender only: local time of the first count-in tick */
+    bool     ok;          /* ACK: false = refused (busy, solo)                         */
+    uint8_t  speed_pct;   /* START                                                     */
+    int32_t  in_us;       /* START on the wire: MP3 position 0 is this long after sending */
+    int64_t  t0_us;       /* START, sender only: local time of MP3 position 0          */
     uint32_t score;       /* SCORE                                                     */
-    uint16_t combo;       /* SCORE                                                     */
     round_result_t res;   /* END                                                       */
 } peer_msg_t;
 
 /* ---------- Events out to the host (tagged union, L10) ---------- */
 typedef enum { EV_ACK, EV_STATE, EV_BEAT, EV_CUE, EV_HIT, EV_MISS,
-               EV_END, EV_FAULT, EV_RAW, EV_PEER, EV_BATTLE } ev_type_t;
+               EV_END, EV_FAULT, EV_RAW, EV_PEER, EV_BATTLE, EV_GO, EV_POPUP } ev_type_t;
 typedef struct {
     ev_type_t type;
     uint32_t  t_ms;                                    /* device time */
     union {
         struct { uint16_t id; bool ok; const char *err; } ack;
-        struct { uint8_t state, song; uint16_t bpm; int16_t offset_ms; uint8_t players; } state;
+        struct { uint8_t state, speed_pct; int16_t offset_ms; uint8_t players; } state;
         struct { int16_t n; } beat;
         struct { uint8_t mask; uint32_t due_ms; } cue;
-        struct { uint8_t zone; char j; int16_t dt_ms; uint32_t score;
-                 uint16_t combo; bool stamp; } hit;
+        struct { uint8_t zone; char j; int16_t dt_ms; uint32_t score; } hit;  /* j: P G O S */
         struct { uint8_t zone; } miss;
         round_result_t end;
         struct { const char *code; uint8_t zone; } fault;
         struct { bool up; uint32_t good, bad; } peer;            /* link status   */
         struct { uint32_t me, them; const char *res; } battle;   /* live/win/lose/draw/none */
+        struct { uint32_t t0_ms, slot_us; uint8_t speed_pct; int16_t offset_ms; } go;  /* MP3 pos 0 */
+        struct { const char *kind; } popup;                      /* great / bad / sevens   */
         char raw[160];                                 /* pre-built JSON (stats) */
     };
 } event_t;
 
-typedef enum { ST_IDLE, ST_PLAYING, ST_RESULTS } game_state_t;  /* count-in is part of PLAYING */
+typedef enum { ST_IDLE, ST_PLAYING, ST_RESULTS } game_state_t;  /* lead-in is part of PLAYING */
 
 /* Shared snapshot: judge + game write, host/monitor/cloud read. Guarded by a
  * mutex (priority inheritance, L7). Readers copy it out and let go. */
 typedef struct {
     game_state_t state;
-    uint8_t  song;
-    uint16_t bpm;
     int16_t  offset_ms;
     uint32_t score;
-    uint16_t combo;
 } snapshot_t;
 
 /* ---------- Handles created in app_main ---------- */
