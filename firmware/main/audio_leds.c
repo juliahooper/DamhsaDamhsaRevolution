@@ -23,7 +23,23 @@ static const uint16_t s_led_duty[] = { [LED_OFF] = 0, [LED_CUE] = 30,
                                        [LED_GOOD] = 300, [LED_PERFECT] = 1023 };
 static esp_timer_handle_t s_click_off;
 
-static void click_off_cb(void *arg) { buzzer_note(0); }
+/* A short tune (win/lose jingle) is played by the SAME one-shot timer as the
+ * clicks: each time it fires, play the next note and re-arm. Nobody waits.
+ * Game task (core 1) starts it, the timer task (core 0) steps it -> spinlock (L7). */
+static portMUX_TYPE  s_tune_mux = portMUX_INITIALIZER_UNLOCKED;
+static const tone_t *s_tune;
+static int           s_tune_left;
+
+static void click_off_cb(void *arg)
+{
+    const tone_t *t = NULL;
+    portENTER_CRITICAL(&s_tune_mux);
+    if (s_tune_left > 0) { t = s_tune++; s_tune_left--; }
+    portEXIT_CRITICAL(&s_tune_mux);
+    if (!t) { buzzer_note(0); return; }                 /* tune over (or a plain click) */
+    buzzer_note(t->hz);
+    esp_timer_start_once(s_click_off, t->ms * 1000);
+}
 
 void audio_leds_init(void)
 {
@@ -61,8 +77,21 @@ void buzzer_note(uint16_t hz)
     ledc_update_duty(MODE, BUZ_CH);                     /* set_duty only stages it (L13) */
 }
 
+void buzzer_tune(const tone_t *tune, int n)
+{
+    esp_timer_stop(s_click_off);
+    portENTER_CRITICAL(&s_tune_mux);
+    s_tune = tune;
+    s_tune_left = n;
+    portEXIT_CRITICAL(&s_tune_mux);
+    esp_timer_start_once(s_click_off, 1000);            /* first note in 1 ms */
+}
+
 void buzzer_click(uint16_t hz, uint32_t ms)
 {
+    portENTER_CRITICAL(&s_tune_mux);
+    s_tune_left = 0;                                    /* a new round cancels any tune */
+    portEXIT_CRITICAL(&s_tune_mux);
     buzzer_note(hz);
     esp_timer_stop(s_click_off);                        /* ok if not running */
     esp_timer_start_once(s_click_off, ms * 1000);
@@ -72,4 +101,9 @@ void led_set(int zone, led_level_t level)
 {
     ledc_set_duty(MODE, LEDC_CHANNEL_1 + zone, s_led_duty[level]);
     ledc_update_duty(MODE, LEDC_CHANNEL_1 + zone);
+}
+
+void leds_all(led_level_t level)
+{
+    for (int z = 0; z < N_ZONES; z++) led_set(z, level);
 }

@@ -117,6 +117,10 @@ static void on_hit(uint8_t zone, int64_t t_us)
     e.hit.combo = s_combo;
     post_event(&e);
     publish_snapshot();
+    /* Two-player: our live score to the other board. Zero timeout (post_peer):
+     * the link can never slow the judge down. */
+    peer_msg_t pm = { .type = PM_SCORE, .score = s_score, .combo = s_combo };
+    post_peer(&pm);
 
     /* Timing evidence: probe pulse + pad-edge-to-judgement latency. */
     REG_WRITE(GPIO_OUT_W1TS_REG, 1UL << PIN_PROBE_JUDGE);
@@ -155,6 +159,9 @@ static void on_end(void)
                   .end = { .score = s_score, .perfect = s_perfect, .good = s_good,
                            .miss = s_miss, .max_combo = s_max_combo, .acc_pct = acc } };
     post_event(&e);
+    /* The game task decides the battle, so it gets our result as a message (L10). */
+    cmd_t c = { .type = CMD_RESULT, .res = e.end };
+    if (xQueueSend(g_cmd_q, &c, 0) != pdTRUE) g_drops_rt++;
     cloud_push_result(s_score, acc);             /* ring buffer, never blocks */
 }
 

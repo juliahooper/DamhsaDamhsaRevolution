@@ -5,36 +5,70 @@
  *      ^                |  stop                 |
  *      +----------------+-----------------------+  stop
  *
- * Commands arrive on g_cmd_q from the host, the push button or the sequencer.
- * Every host command gets exactly one ack or err back (L15: request/response).
+ * Commands arrive on g_cmd_q from the host, the push button, the sequencer,
+ * the judge, and the other board. Every host command gets exactly one ack or
+ * err back (L15: request/response); so does every peer message with an id.
  * Validate everything: out-of-range values are refused, never obeyed.
+ *
+ * Two-player ("Feis Battle"), a second small state machine beside the first:
+ *
+ *    B_OFF --we start, peer up--> B_ASKING --peer acks ok--> B_ON --both results--> B_OFF
+ *      |                              +---- refused / no ack: play solo ----------> B_OFF
+ *      +------peer's pstart arrives (we follow) ---------------------------> B_ON
+ *
+ * Whoever presses start leads that round: it plays the melody, the other board
+ * plays only the count-in clicks. With no peer, everything is single-player.
  */
 #include "app.h"
 #include "sequencer.h"
 #include "songs.h"
 #include "monitor.h"
+#include "battle.h"
+#include "audio_leds.h"
+#include "peer_link.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 
 static game_state_t s_state = ST_IDLE;
 static uint8_t  s_song;
 static uint16_t s_bpm;            /* 0 = use the song's own tempo */
 static int16_t  s_offset_ms;
 static uint16_t s_last_id;        /* duplicate detection for retried commands */
+static uint16_t s_round_bpm;      /* tempo of the round playing (in a battle: the leader's) */
+
+/* ---- Two-player state: only this task touches it, so no locks (L10) ---- */
+static uint8_t  s_players = 2;    /* 2 = battle whenever the other board is connected */
+typedef enum { B_OFF, B_ASKING, B_ON } battle_t;
+static battle_t s_battle;
+static uint16_t s_peer_id;        /* ids for OUR messages to the peer               */
+static uint16_t s_start_id;       /* id of our pstart, to match its ack             */
+static uint16_t s_last_peer_id;   /* duplicate detection for THEIR retries          */
+static const char *s_last_peer_err;
+static bool     s_have_mine, s_have_theirs;
+static round_result_t s_mine, s_theirs;
+static uint32_t s_their_score;    /* live, during the song */
+static int64_t  s_wait_until_us;  /* stop waiting for their result: "no contest"    */
 
 static uint32_t now_ms(void) { return esp_timer_get_time() / 1000; }
+
+static uint16_t shown_bpm(void)
+{
+    if (s_state == ST_PLAYING) return s_round_bpm;
+    return s_bpm ? s_bpm : g_songs[s_song].bpm;
+}
 
 static void send_state(void)
 {
     xSemaphoreTake(g_snap_mtx, portMAX_DELAY);
     g_snap.state = s_state;
     g_snap.song = s_song;
-    g_snap.bpm = s_bpm ? s_bpm : g_songs[s_song].bpm;
+    g_snap.bpm = shown_bpm();
     g_snap.offset_ms = s_offset_ms;
     xSemaphoreGive(g_snap_mtx);
 
     event_t e = { .type = EV_STATE, .t_ms = now_ms(),
-                  .state = { s_state, s_song, s_bpm ? s_bpm : g_songs[s_song].bpm, s_offset_ms } };
+                  .state = { s_state, s_song, shown_bpm(), s_offset_ms, s_players } };
     post_event(&e);
 }
 
@@ -52,6 +86,104 @@ static void go(game_state_t next)
     send_state();
 }
 
+/* ---------------- two-player helpers ---------------- */
+
+static uint16_t next_peer_id(void)
+{
+    if (++s_peer_id == 0) s_peer_id = 1;          /* 0 means "no ack wanted" */
+    return s_peer_id;
+}
+
+static uint32_t my_live_score(void)
+{
+    xSemaphoreTake(g_snap_mtx, portMAX_DELAY);    /* the judge's snapshot (L7) */
+    uint32_t s = g_snap.score;
+    xSemaphoreGive(g_snap_mtx);
+    return s;
+}
+
+/* res: "live" during the song, then "win", "lose", "draw" or "none" (no contest). */
+static void post_battle(const char *res)
+{
+    event_t e = { .type = EV_BATTLE, .t_ms = now_ms(),
+                  .battle = { .me   = s_have_mine   ? s_mine.score   : my_live_score(),
+                              .them = s_have_theirs ? s_theirs.score : s_their_score,
+                              .res  = res } };
+    post_event(&e);
+}
+
+static void reset_battle(void)
+{
+    s_battle = B_OFF;
+    s_have_mine = s_have_theirs = false;
+    s_their_score = 0;
+}
+
+/* The result with no laptop: LEDs + a jingle (L13). */
+static void show_winner(int w)
+{
+    static const tone_t WIN[]  = { {523, 120}, {659, 120}, {784, 120}, {1047, 400} };
+    static const tone_t LOSE[] = { {392, 250}, {330, 250}, {262, 500} };
+    static const tone_t DRAW[] = { {523, 150}, {0, 80}, {523, 150} };
+    if (w > 0)      { leds_all(LED_PERFECT); buzzer_tune(WIN,  4); }
+    else if (w < 0) { leds_all(LED_CUE);     buzzer_tune(LOSE, 3); }
+    else            { leds_all(LED_GOOD);    buzzer_tune(DRAW, 3); }
+}
+
+/* Both results known? Then both boards run the same pure function and agree. */
+static void try_finish(void)
+{
+    if (s_battle != B_ON || !s_have_mine || !s_have_theirs) return;
+    int w = battle_winner(&s_mine, &s_theirs);
+    post_battle(w > 0 ? "win" : w < 0 ? "lose" : "draw");
+    show_winner(w);
+    s_battle = B_OFF;
+}
+
+/* ---------------- start / stop ---------------- */
+
+static const char *start_round(int32_t song)
+{
+    if (s_state == ST_PLAYING) return "busy";
+    if (song < 0 || song >= g_n_songs) return "bad_song";
+    s_song = song;
+    s_round_bpm = s_bpm ? s_bpm : g_songs[s_song].bpm;
+    reset_battle();
+
+    if (s_players == 2 && peer_is_up()) {
+        /* We lead this round. Both boards put their first count-in click at
+         * the same moment, PEER_LEAD_US from now (L8: a deadline we chose). */
+        int64_t first_tick = esp_timer_get_time() + PEER_LEAD_US;
+        s_start_id = next_peer_id();
+        peer_msg_t m = { .type = PM_START, .id = s_start_id, .song = s_song,
+                         .bpm = s_round_bpm, .first_tick_us = first_tick };
+        post_peer(&m);
+        s_battle = B_ASKING;                      /* B_ON once they ack */
+        seq_start_at(s_song, s_round_bpm, s_offset_ms, first_tick, true);
+    } else {
+        seq_start(s_song, s_round_bpm, s_offset_ms);   /* single-player, as before */
+    }
+    go(ST_PLAYING);
+    return NULL;
+}
+
+static void stop_round(bool tell_peer)
+{
+    if (s_state == ST_PLAYING) {
+        seq_stop();
+        jq_msg_t m = { .type = JQ_END };
+        xQueueSend(g_judge_q, &m, 0);
+    } else {
+        leds_all(LED_OFF);                        /* clear any battle result lights */
+    }
+    if (tell_peer && s_battle != B_OFF) {         /* stop on either board stops both */
+        peer_msg_t m = { .type = PM_STOP, .id = next_peer_id() };
+        post_peer(&m);
+    }
+    reset_battle();
+    go(ST_IDLE);
+}
+
 /* Returns NULL on success, or a short error code for the err reply. */
 static const char *handle(const cmd_t *c)
 {
@@ -61,20 +193,10 @@ static const char *handle(const cmd_t *c)
         return NULL;
 
     case CMD_START:
-        if (s_state == ST_PLAYING) return "busy";
-        if (c->arg < 0 || c->arg >= g_n_songs) return "bad_song";
-        s_song = c->arg;
-        seq_start(s_song, s_bpm ? s_bpm : g_songs[s_song].bpm, s_offset_ms);
-        go(ST_PLAYING);
-        return NULL;
+        return start_round(c->arg);
 
     case CMD_STOP:
-        if (s_state == ST_PLAYING) {
-            seq_stop();
-            jq_msg_t m = { .type = JQ_END };
-            xQueueSend(g_judge_q, &m, 0);
-        }
-        go(ST_IDLE);
+        stop_round(true);
         return NULL;
 
     case CMD_SONG_DONE:
@@ -99,8 +221,82 @@ static const char *handle(const cmd_t *c)
     case CMD_STRESS:
         monitor_set_stress(c->arg != 0);
         return NULL;
+
+    case CMD_MODE:                                /* 1 = always solo, 2 = battle if peer */
+        if (s_state == ST_PLAYING) return "busy";
+        if (c->arg != 1 && c->arg != 2) return "range";
+        s_players = c->arg;
+        send_state();
+        return NULL;
+
+    case CMD_RESULT:                              /* from our judge, at the end */
+        s_mine = c->res;
+        s_have_mine = true;
+        if (s_battle == B_ON) {
+            peer_msg_t m = { .type = PM_END, .id = next_peer_id(), .res = s_mine };
+            post_peer(&m);
+            s_wait_until_us = esp_timer_get_time() + PEER_TIMEOUT_US;   /* L12: wait has a timeout */
+            try_finish();
+        }
+        return NULL;
+
+    /* ---- from the other board ---- */
+    case CMD_PEER_START:                          /* they lead, we follow */
+        if (s_players == 1) return "solo";
+        if (s_state == ST_PLAYING) return "busy"; /* both pressed at once: each plays solo */
+        if (c->arg < 0 || c->arg >= g_n_songs) return "bad_song";
+        s_song = c->arg;
+        s_round_bpm = c->start.bpm;
+        reset_battle();
+        s_battle = B_ON;
+        seq_start_at(s_song, s_round_bpm, s_offset_ms, c->start.first_tick_us, false);
+        go(ST_PLAYING);
+        post_battle("live");
+        return NULL;
+
+    case CMD_PEER_ACK:
+        if (s_battle == B_ASKING && c->ack.id == s_start_id) {
+            s_battle = c->ack.ok ? B_ON : B_OFF;  /* refused: we just play solo */
+            if (c->ack.ok) post_battle("live");
+        }
+        return NULL;
+
+    case CMD_PEER_SCORE:
+        if (s_state == ST_PLAYING && s_battle == B_ON) {
+            s_their_score = c->score;
+            post_battle("live");                  /* the screen's tug-of-war bar */
+        }
+        return NULL;
+
+    case CMD_PEER_END:
+        if (s_battle == B_ON) {
+            s_theirs = c->res;
+            s_have_theirs = true;
+            try_finish();
+        }
+        return NULL;                              /* ack anyway, so they stop resending */
+
+    case CMD_PEER_STOP:
+        if (s_battle != B_OFF) stop_round(false); /* don't echo it back */
+        return NULL;
     }
     return "unknown";
+}
+
+/* A message from the other board: handle it, and ack it if it carries an id. */
+static void handle_from_peer(const cmd_t *c)
+{
+    if (c->id == 0) { handle(c); return; }        /* scores, acks: no reply */
+    const char *err;
+    if (c->id == s_last_peer_id) {
+        err = s_last_peer_err;                    /* a retry we already did: same answer (L15) */
+    } else {
+        err = handle(c);
+        s_last_peer_id = c->id;
+        s_last_peer_err = err;
+    }
+    peer_msg_t a = { .type = PM_ACK, .id = c->id, .ok = (err == NULL) };
+    post_peer(&a);
 }
 
 void game_task(void *arg)
@@ -109,13 +305,18 @@ void game_task(void *arg)
                         .pull_up_en = GPIO_PULLUP_ENABLE };
     gpio_config(&b);
     int last_level = 1;
+    /* Random first id: after a reboot our ids don't repeat the old ones, so the
+     * other board can't mistake a new message for a retry of an old one (L15). */
+    s_peer_id = esp_random();
     send_state();
 
     for (;;) {
         cmd_t c;
         /* Wait up to 20 ms for a command; the timeout doubles as the button poll. */
         if (xQueueReceive(g_cmd_q, &c, pdMS_TO_TICKS(20)) == pdTRUE) {
-            if (c.id != 0 && c.id == s_last_id) {
+            if (c.from_peer) {
+                handle_from_peer(&c);
+            } else if (c.id != 0 && c.id == s_last_id) {
                 reply(c.id, NULL);                /* a retry we already did: ack again */
             } else {
                 reply(c.id, handle(&c));
@@ -131,6 +332,13 @@ void game_task(void *arg)
             handle(&local);
         }
         last_level = level;
+
+        /* Battle over but their result never came (cable pulled, board reset). */
+        if (s_battle == B_ON && s_have_mine && !s_have_theirs &&
+            esp_timer_get_time() > s_wait_until_us) {
+            post_battle("none");                  /* no contest */
+            s_battle = B_OFF;
+        }
 
         xEventGroupSetBits(g_alive, ALIVE_GAME);
     }

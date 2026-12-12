@@ -53,11 +53,37 @@ void beat_clock_set_period(uint32_t period_us)
     ESP_ERROR_CHECK(gptimer_set_alarm_action(s_timer, &a));
 }
 
+/*
+ * Start so the FIRST tick lands at an exact esp_timer time, then every period.
+ * Two-player: both boards aim their first tick at the same moment (L8).
+ *
+ * Trick: the hardware counts up from `raw` and alarms at `alarm`. On each
+ * alarm, auto-reload jumps the count back to `reload` = alarm - period.
+ *
+ *     raw ----- D us -----> alarm  (first tick, D from now)
+ *                reload --- P us ---> alarm  (every tick after, period P)
+ *
+ * So the first gap is D and every gap after it is P, all kept by hardware,
+ * with no extra ISR code. With D = P it is the old single-player start.
+ */
+void beat_clock_start_at(uint32_t period_us, int64_t first_tick_us)
+{
+    int64_t d = first_tick_us - esp_timer_get_time();     /* time to the first tick */
+    if (d < 100) d = 100;                                 /* already late: tick asap */
+    uint64_t alarm = (uint64_t)d > period_us ? (uint64_t)d : period_us;
+    gptimer_alarm_config_t a = {
+        .alarm_count = alarm,
+        .reload_count = alarm - period_us,
+        .flags.auto_reload_on_alarm = true,
+    };
+    gptimer_set_raw_count(s_timer, alarm - (uint64_t)d);
+    ESP_ERROR_CHECK(gptimer_set_alarm_action(s_timer, &a));
+    gptimer_start(s_timer);
+}
+
 void beat_clock_start(uint32_t period_us)
 {
-    gptimer_set_raw_count(s_timer, 0);
-    beat_clock_set_period(period_us);
-    gptimer_start(s_timer);
+    beat_clock_start_at(period_us, esp_timer_get_time() + period_us);  /* first tick 1 period away */
 }
 
 void beat_clock_stop(void)

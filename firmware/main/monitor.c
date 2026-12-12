@@ -6,6 +6,8 @@
  *      in during the last second. One stuck task -> no feed -> reset.
  *   2. Stuck pad: a pad held closed for 3 s is reported as a fault.
  *   3. Stats: CPU % per task, latency, drops, stack high-water marks -> host.
+ *   4. Peer link: heartbeat to the other board, PEER_LOST if it goes quiet.
+ *      Losing the peer is a fault we REPORT, never one that resets us.
  *
  * Also owns the stress test: "burner" tasks that waste CPU at a priority above
  * the comms tasks but below the real-time ones, to prove deadlines still hold.
@@ -17,6 +19,7 @@
 #include "judge.h"
 #include "pads.h"
 #include "host_link.h"
+#include "peer_link.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "esp_system.h"
@@ -137,5 +140,9 @@ void monitor_task(void *arg)
                  (unsigned long)esp_get_free_heap_size(), s_stress);
         post_raw(buf);
         report_cpu();
+
+        /* 4. Board-to-board link: heartbeat out, PEER_LOST after 3 s of silence,
+         *    and a "peer" status event (up, good, bad) for the screen. */
+        peer_link_tick();
     }
 }
