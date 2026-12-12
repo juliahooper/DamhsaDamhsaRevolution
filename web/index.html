@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Damhsa, Damhsa Revolution</title>
+<link rel="icon" href="img/shamrock-outline.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="menu">
+
+<!-- Background: drawn once, never redrawn per frame (brief 11D). -->
+<div id="bg" aria-hidden="true">
+  <div class="poster"></div>
+  <div class="dim"></div>
+  <div class="dancer left"><span class="spot"></span><img class="down" alt=""><img class="kick" alt=""></div>
+  <div class="dancer right"><span class="spot"></span><img class="down" alt=""><img class="kick" alt=""></div>
+</div>
+
+<canvas id="hw" aria-label="Dance highway"></canvas>
+
+<!-- Two-player: tug of war fed by both scores -->
+<div id="tug" hidden>
+  <span class="name p1">Player 1</span>
+  <div class="bar"><div class="fill"></div><img class="knot" src="img/shamrock-outline.svg" alt=""></div>
+  <span class="name p2">Player 2</span>
+</div>
+
+<!-- Connect -->
+<section class="screen" id="s-connect">
+  <div class="hero" aria-hidden="true">
+    <span class="hero-spot"><span class="hero-rays"></span></span>
+    <i class="twinkle t1"></i><i class="twinkle t2"></i><i class="twinkle t3"></i>
+    <i class="twinkle t4"></i><i class="twinkle t5"></i><i class="twinkle t6"></i>
+    <div class="hero-dancer a"><img class="stand" alt=""><img class="front" alt=""><img class="back" alt=""></div>
+    <div class="hero-dancer b"><img class="stand" alt=""><img class="front" alt=""><img class="back" alt=""></div>
+    <div class="hero-dancer c"><img class="stand" alt=""><img class="front" alt=""><img class="back" alt=""></div>
+  </div>
+  <div class="left">
+    <span class="logo-wrap"><img class="logo" src="img/logo.svg" alt="Damhsa, Damhsa Revolution"></span>
+    <div class="card">
+      <h2>Plug in the dance mat</h2>
+      <p>Connect the board with a USB cable, then pick it from the list.</p>
+      <div class="row">
+        <button class="btn" id="b-connect">Connect board</button>
+        <button class="btn ghost" id="b-demo">Play demo</button>
+      </div>
+      <p class="note" id="no-serial" hidden>This browser can't talk to the board. Open the page in Chrome or Edge, or play the demo.</p>
+      <p class="note">In the demo, dance with <kbd>A</kbd> <kbd>S</kbd> <kbd>K</kbd> <kbd>L</kbd>: left back, left front, right front, right back.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 1P / 2P -->
+<section class="screen" id="s-mode" hidden>
+  <div class="left">
+    <img class="logo small" src="img/logo.svg" alt="Damhsa, Damhsa Revolution">
+    <h1 class="title">Who's dancing?</h1>
+    <div class="modes">
+      <button class="mode-card" id="b-1p">
+        <span class="big">1</span>
+        <span class="label">Solo</span>
+        <span class="sub">One dancer, one mat</span>
+        <span class="crew" aria-hidden="true"><i class="mini"></i></span>
+      </button>
+      <button class="mode-card" id="b-2p">
+        <span class="big">2</span>
+        <span class="label">Feis Battle</span>
+        <span class="sub"><i class="chip p1">P1</i> vs <i class="chip p2">P2</i> on two mats</span>
+        <span class="crew" aria-hidden="true"><i class="mini p1"></i><i class="mini p2"></i></span>
+      </button>
+    </div>
+    <div class="card slim" id="board2">
+      <p><b>Battle:</b> wire the two boards together. Plug board 2 into this laptop too to see both dancers, or leave it on another laptop.</p>
+      <button class="btn small ghost" id="b-connect2">Connect board 2</button>
+      <span class="b2state" id="b2state"></span>
+    </div>
+  </div>
+</section>
+
+<!-- Song select -->
+<section class="screen" id="s-song" hidden>
+  <div class="left">
+    <img class="logo small" src="img/logo.svg" alt="Damhsa, Damhsa Revolution">
+    <h1 class="title">Pick a dance</h1>
+    <!-- the song, shown on an early-2000s MP3 player like the dancers' own -->
+    <div class="player">
+      <div class="lcd">
+        <div class="lcd-bar">
+          <span>Now playing</span>
+          <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <i class="batt" aria-hidden="true"></i>
+        </div>
+        <div class="lcd-body">
+          <img class="cover" src="img/dean-crouch.png" alt="Album cover: Dean Crouch with his accordion">
+          <div class="lcd-text">
+            <h3>Reel 1</h3>
+            <p class="artist">Dean Crouch</p>
+            <p>Soft shoe, level 1</p>
+          </div>
+        </div>
+        <div class="lcd-prog" aria-hidden="true"><span>0:00</span><i><b></b></i><span id="lcd-len">6:31</span></div>
+        <p class="note" id="music-note"></p>
+      </div>
+      <div class="wheel">
+        <span class="w-lbl w-top" aria-hidden="true">MENU</span>
+        <span class="w-lbl w-left" aria-hidden="true">&#9664;&#9664;</span>
+        <span class="w-lbl w-right" aria-hidden="true">&#9654;&#9654;</span>
+        <span class="w-lbl w-bottom" aria-hidden="true">&#9654;&#10074;&#10074;</span>
+        <button class="hub" id="b-hub" aria-label="Start the dance"><i></i></button>
+      </div>
+    </div>
+    <label class="check" id="bot-row" hidden><input type="checkbox" id="bot"> Let the bot dance for me</label>
+    <div class="row">
+      <button class="btn" id="b-start">Start</button>
+      <button class="btn ghost" id="b-back">Back</button>
+    </div>
+    <p class="note">Or press the start button on the board. The music counts you in, "5, 6, 7, 8", and the first step lands straight after.</p>
+  </div>
+</section>
+
+<!-- Results -->
+<section class="screen" id="s-results" hidden>
+  <div class="results solo" id="r-solo">
+    <h1 class="banner" id="r-banner"></h1>
+    <div class="r-score"><span id="r-score">0</span><small>points</small></div>
+    <div class="tally" id="r-tally"></div>
+    <p class="acc" id="r-acc"></p>
+  </div>
+  <div class="results duo" id="r-duo" hidden>
+    <div class="half p1" id="r-p1"></div>
+    <div class="half p2" id="r-p2"></div>
+  </div>
+  <div id="confetti" aria-hidden="true"></div>
+  <div class="row r-buttons">
+    <button class="btn" id="b-again">Dance again</button>
+    <button class="btn ghost" id="b-menu">Menu</button>
+  </div>
+</section>
+
+<!-- Shamrock wipe between screens -->
+<div id="wipe" aria-hidden="true"><img alt=""></div>
+
+<!-- Link status (brief 10B) -->
+<div id="status"></div>
+
+<!-- Toast for refused commands -->
+<div id="toast" role="status" aria-live="polite" hidden></div>
+
+<!-- Engineer panel: press D -->
+<aside id="eng" hidden>
+  <header><b>Engineer panel</b><span>press D to close</span></header>
+  <div class="eng-grid">
+    <label>Hearing offset <output id="off-val">50 ms</output>
+      <input type="range" id="off" min="-200" max="200" step="5" value="50">
+    </label>
+    <label class="check"><input type="checkbox" id="stress"> CPU stress test</label>
+  </div>
+  <div id="eng-links"></div>
+  <h4>Last steps (dt = ms late, minus = early)</h4>
+  <div id="eng-dt" class="dt"></div>
+  <h4>Wire log</h4>
+  <pre id="eng-log"></pre>
+</aside>
+
+<script src="js/serial.js"></script>
+<script src="js/mock-board.js"></script>
+<script src="js/highway.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
