@@ -1,69 +1,97 @@
 /*
  * judge.c - scores every step. An "active object" (L10): one task, one queue,
- * and it alone owns the chart progress, score and combo, so no locks are
+ * and it alone owns the chart progress, score and streaks, so no locks are
  * needed on them.
  *
  * KEY IDEA: the time of a step comes from the ISR timestamp, not from when
  * this task gets to run. If the judge runs late, the step is still scored
  * correctly. Lateness only delays the LED flash.
+ *
+ * Rules (DANCE_SPEC 4) live in score.c as pure functions; this file applies
+ * them to the chart: which step a landing belongs to, misses, sevens bonus.
  */
 #include <stdlib.h>
 #include "app.h"
 #include "judge.h"
-#include "songs.h"
+#include "dance.h"
+#include "score.h"
 #include "audio_leds.h"
 #include "pads.h"
 #include "esp_timer.h"
 #include "soc/gpio_reg.h"
 
-#define MAX_STEPS 128
+#define MAX_STEPS    DANCE_MAX_STEPS       /* dance.h: the host test checks the chart fits */
+#define MAX_SEGMENTS 8
 
-static const song_t *s_song;
+static const dance_t *s_dance;
 static bool     s_active;
-static int64_t  s_t0_us;
-static uint32_t s_period_us;
+static int64_t  s_t0_us;                   /* MP3 position 0 */
+static uint32_t s_slot_us;
 static int32_t  s_offset_us;
 static uint16_t s_cursor;                  /* first step not fully resolved */
-static uint8_t  s_done[MAX_STEPS];         /* zone bits already hit or missed */
-static int64_t  s_first_us[MAX_STEPS];     /* first foot down, for stamps */
+static uint8_t  s_done[MAX_STEPS];         /* square bits already hit or missed */
 
 static uint32_t s_score;
-static uint16_t s_combo, s_max_combo, s_perfect, s_good, s_miss, s_stray, s_notes;
+static uint16_t s_perfect, s_good, s_ok, s_miss, s_stray, s_notes;
+static streak_t s_streak;
+
+/* Sevens (spec 4.2): each segment covers chart steps [first, last]. One miss
+ * in it = no bonus. Checked when the sweep passes its last step. */
+static struct { int first, last; bool failed, done; } s_seg[MAX_SEGMENTS];
 
 /* Latency stats: judge writes on core 1, monitor reads on core 0.
  * A spinlock is the right tool across cores for a few instructions (L7). */
 static portMUX_TYPE s_lat_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_lat_sum, s_lat_max, s_lat_n;
 
+/* When step i should land: its place in the MP3 + the hearing delay (spec 1). */
 static inline int64_t expected_us(uint16_t i)
 {
-    return s_t0_us + (int64_t)s_song->chart[i].sub * s_period_us + s_offset_us;
-}
-
-static int multiplier(void)
-{
-    return s_combo >= 50 ? 4 : s_combo >= 25 ? 3 : s_combo >= 10 ? 2 : 1;
+    return s_t0_us + slot_time_us(s_dance->chart[i].slot, ANCHOR_US, s_slot_us) + s_offset_us;
 }
 
 static void publish_snapshot(void)
 {
-    xSemaphoreTake(g_snap_mtx, portMAX_DELAY);    /* held for 2 stores */
+    xSemaphoreTake(g_snap_mtx, portMAX_DELAY);    /* held for 1 store */
     g_snap.score = s_score;
-    g_snap.combo = s_combo;
     xSemaphoreGive(g_snap_mtx);
+}
+
+/* Pop-up on the page + tone on the buzzer, together (spec 4.3). The tone is
+ * a timer-driven tune, so starting it never blocks the judge (spec 4.4). */
+static void popup(popup_t p, int64_t now_us)
+{
+    if (p == POP_NONE) return;
+    event_t e = { .type = EV_POPUP, .t_ms = now_us / 1000, .popup.kind = popup_name(p) };
+    post_event(&e);
+    if (p == POP_GREAT) buzzer_feedback(true);
+    if (p == POP_BAD)   buzzer_feedback(false);
 }
 
 static void on_start(const jq_msg_t *m)
 {
-    s_song = &g_songs[m->song];
+    s_dance = &g_dance;
     s_t0_us = m->t_us;
-    s_period_us = m->period_us;
+    s_slot_us = m->slot_us;
     s_offset_us = m->offset_us;
     s_cursor = 0;
-    s_score = s_combo = s_max_combo = s_perfect = s_good = s_miss = s_stray = s_notes = 0;
-    for (int i = 0; i < s_song->n_steps && i < MAX_STEPS; i++) {
+    s_score = s_perfect = s_good = s_ok = s_miss = s_stray = s_notes = 0;
+    s_streak = (streak_t){ 0 };
+    for (int i = 0; i < s_dance->n_steps && i < MAX_STEPS; i++) {
         s_done[i] = 0;
-        s_notes += __builtin_popcount(s_song->chart[i].mask);
+        s_notes += __builtin_popcount(s_dance->chart[i].pads);
+    }
+    /* Which steps does each bonus segment cover? (-1 = none yet) */
+    for (int g = 0; g < s_dance->n_segments && g < MAX_SEGMENTS; g++) {
+        const segment_t *sg = &s_dance->segments[g];
+        s_seg[g].first = s_seg[g].last = -1;
+        s_seg[g].failed = s_seg[g].done = false;
+        for (int i = 0; i < s_dance->n_steps; i++) {
+            uint16_t slot = s_dance->chart[i].slot;
+            if (slot < sg->first || slot > sg->last) continue;
+            if (s_seg[g].first < 0) s_seg[g].first = i;
+            s_seg[g].last = i;
+        }
     }
     s_active = true;
     publish_snapshot();
@@ -72,54 +100,42 @@ static void on_start(const jq_msg_t *m)
 static void on_hit(uint8_t zone, int64_t t_us)
 {
     const uint8_t zbit = 1 << zone;
+    const int64_t win = WIN_OK_MS * 1000LL;
     int best = -1;
     int64_t best_dt = 0;
 
-    /* Search forward from the cursor for the closest unjudged step on this pad. */
-    for (int i = s_cursor; i < s_song->n_steps; i++) {
+    /* Search forward from the cursor for the closest unjudged step on this square. */
+    for (int i = s_cursor; i < s_dance->n_steps; i++) {
         int64_t dt = t_us - expected_us(i);
-        if (dt < -WIN_GOOD_US) break;                       /* rest are in the future */
-        if (!(s_song->chart[i].mask & zbit) || (s_done[i] & zbit)) continue;
-        if (llabs(dt) <= WIN_GOOD_US && (best < 0 || llabs(dt) < llabs(best_dt))) {
+        if (dt < -win) break;                               /* rest are in the future */
+        if (!(s_dance->chart[i].pads & zbit) || (s_done[i] & zbit)) continue;
+        if (llabs(dt) <= win && (best < 0 || llabs(dt) < llabs(best_dt))) {
             best = i;
             best_dt = dt;
         }
     }
 
     event_t e = { .type = EV_HIT, .t_ms = t_us / 1000, .hit.zone = zone };
-    if (best < 0) {                                         /* stepped where no note is */
+    if (best < 0) {
+        /* Stepped where no step is due: no points, streaks untouched (spec 4.1). */
         s_stray++;
         e.hit.j = 'S';
     } else {
         s_done[best] |= zbit;
-        bool perfect = llabs(best_dt) <= WIN_PERFECT_US;
-        e.hit.j = perfect ? 'P' : 'G';
-        perfect ? s_perfect++ : s_good++;
-        s_combo++;
-        if (s_combo > s_max_combo) s_max_combo = s_combo;
-        s_score += (perfect ? 300 : 100) * multiplier();
-
-        /* Stamp: heel and toe of the same foot on one step, within 30 ms. */
-        if (__builtin_popcount(s_song->chart[best].mask) == 2) {
-            if (s_done[best] == s_song->chart[best].mask) {
-                if (llabs(t_us - s_first_us[best]) <= STAMP_US) {
-                    s_score += 50;
-                    e.hit.stamp = true;
-                }
-            } else {
-                s_first_us[best] = t_us;
-            }
-        }
-        led_set(zone, perfect ? LED_PERFECT : LED_GOOD);
-        e.hit.dt_ms = best_dt / 1000;
+        rating_t r = rate(best_dt);                         /* never R_MISS here: |dt| <= OK */
+        if (r == R_PERFECT) s_perfect++; else if (r == R_GOOD) s_good++; else s_ok++;
+        s_score += points(r);
+        e.hit.j = rating_char(r);
+        e.hit.dt_ms = best_dt / 1000;                       /* for the engineer panel only */
+        led_set(zone, r == R_PERFECT ? LED_PERFECT : LED_GOOD);
+        popup(streak_update(&s_streak, 1), t_us);
     }
     e.hit.score = s_score;
-    e.hit.combo = s_combo;
     post_event(&e);
     publish_snapshot();
     /* Two-player: our live score to the other board. Zero timeout (post_peer):
      * the link can never slow the judge down. */
-    peer_msg_t pm = { .type = PM_SCORE, .score = s_score, .combo = s_combo };
+    peer_msg_t pm = { .type = PM_SCORE, .score = s_score };
     post_peer(&pm);
 
     /* Timing evidence: probe pulse + pad-edge-to-judgement latency. */
@@ -133,20 +149,39 @@ static void on_hit(uint8_t zone, int64_t t_us)
     REG_WRITE(GPIO_OUT_W1TC_REG, 1UL << PIN_PROBE_JUDGE);
 }
 
+/* A miss on step i: count it, break the streak, and spoil any sevens it is in. */
+static void on_miss(int i, int zone, int64_t now_us)
+{
+    s_miss++;
+    event_t e = { .type = EV_MISS, .t_ms = now_us / 1000, .miss.zone = zone };
+    post_event(&e);
+    popup(streak_update(&s_streak, 0), now_us);
+    for (int g = 0; g < s_dance->n_segments && g < MAX_SEGMENTS; g++)
+        if (i >= s_seg[g].first && i <= s_seg[g].last) s_seg[g].failed = true;
+}
+
 /* Any step whose window has fully passed without a foot is a miss. */
 static void on_tick(int64_t now_us)
 {
-    while (s_cursor < s_song->n_steps && expected_us(s_cursor) + WIN_GOOD_US < now_us) {
-        uint8_t left = s_song->chart[s_cursor].mask & ~s_done[s_cursor];
-        for (int z = 0; z < N_ZONES; z++) {
-            if (!(left & (1 << z))) continue;
-            s_miss++;
-            s_combo = 0;
-            event_t e = { .type = EV_MISS, .t_ms = now_us / 1000, .miss.zone = z };
-            post_event(&e);
-        }
-        s_done[s_cursor] = s_song->chart[s_cursor].mask;
+    const int64_t win = WIN_OK_MS * 1000LL;
+    bool moved = false;
+    while (s_cursor < s_dance->n_steps && expected_us(s_cursor) + win < now_us) {
+        uint8_t left = s_dance->chart[s_cursor].pads & ~s_done[s_cursor];
+        for (int z = 0; z < N_ZONES; z++)
+            if (left & (1 << z)) on_miss(s_cursor, z, now_us);
+        s_done[s_cursor] = s_dance->chart[s_cursor].pads;
         s_cursor++;
+        moved = true;
+    }
+
+    /* A segment has ended once the sweep is past its last step. */
+    for (int g = 0; moved && g < s_dance->n_segments && g < MAX_SEGMENTS; g++) {
+        if (s_seg[g].done || s_seg[g].last < 0 || s_cursor <= s_seg[g].last) continue;
+        s_seg[g].done = true;
+        if (!s_seg[g].failed) {
+            s_score += s_dance->segments[g].bonus;
+            popup(POP_SEVENS, now_us);
+        }
     }
     publish_snapshot();
 }
@@ -154,10 +189,12 @@ static void on_tick(int64_t now_us)
 static void on_end(void)
 {
     s_active = false;
-    uint32_t acc = s_notes ? (300u * s_perfect + 100u * s_good) * 100u / (300u * s_notes) : 0;
+    uint32_t max_pts = (uint32_t)s_notes * PTS_PERFECT;
+    uint32_t got = (uint32_t)s_perfect * PTS_PERFECT + s_good * PTS_GOOD + s_ok * PTS_OK;
+    uint32_t acc = max_pts ? got * 100u / max_pts : 0;
     event_t e = { .type = EV_END, .t_ms = esp_timer_get_time() / 1000,
                   .end = { .score = s_score, .perfect = s_perfect, .good = s_good,
-                           .miss = s_miss, .max_combo = s_max_combo, .acc_pct = acc } };
+                           .ok = s_ok, .miss = s_miss, .acc_pct = acc } };
     post_event(&e);
     /* The game task decides the battle, so it gets our result as a message (L10). */
     cmd_t c = { .type = CMD_RESULT, .res = e.end };
