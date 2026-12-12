@@ -5,6 +5,6 @@
  * so it is unit-tested on the laptop (L18: design for testability).
  *
  * Returns +1 if a won, -1 if b won, 0 for a draw.
- * Rule: higher score wins; tie -> higher accuracy; tie -> longer max combo.
+ * Rule: higher score wins; tie -> more perfects; tie -> fewer misses.
  */
 int battle_winner(const round_result_t *a, const round_result_t *b);
