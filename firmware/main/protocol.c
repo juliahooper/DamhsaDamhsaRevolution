@@ -6,7 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "protocol.h"
-#include "songs.h"
+#include "dance.h"
 
 /* CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF. Check: "123456789" -> 0x29B1 (L15) */
 uint16_t crc16_ccitt(const uint8_t *d, size_t n)
@@ -69,9 +69,9 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
             : snprintf(out, cap, HDR ",\"id\":%u,\"ok\":false,\"err\":\"%s\"}", H("ack"), e->ack.id, e->ack.err);
         break;
     case EV_STATE:
-        n = snprintf(out, cap, HDR ",\"s\":\"%s\",\"song\":\"%s\",\"bpm\":%u,\"off\":%d,\"pl\":%u}", H("state"),
-                     STATE_NAMES[e->state.state], g_songs[e->state.song].id, e->state.bpm, e->state.offset_ms,
-                     e->state.players);
+        n = snprintf(out, cap, HDR ",\"s\":\"%s\",\"song\":\"%s\",\"off\":%d,\"speed\":%u,\"pl\":%u}",
+                     H("state"), STATE_NAMES[e->state.state], g_dance.id, e->state.offset_ms,
+                     e->state.speed_pct, e->state.players);
         break;
     case EV_BEAT:
         n = snprintf(out, cap, HDR ",\"n\":%d}", H("beat"), e->beat.n);
@@ -80,17 +80,16 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
         n = snprintf(out, cap, HDR ",\"m\":%u,\"due\":%lu}", H("cue"), e->cue.mask, (unsigned long)e->cue.due_ms);
         break;
     case EV_HIT:
-        n = snprintf(out, cap, HDR ",\"z\":%u,\"j\":\"%c\",\"dt\":%d,\"score\":%lu,\"combo\":%u,\"stamp\":%d}",
-                     H("hit"), e->hit.zone, e->hit.j, e->hit.dt_ms, (unsigned long)e->hit.score,
-                     e->hit.combo, e->hit.stamp);
+        n = snprintf(out, cap, HDR ",\"z\":%u,\"j\":\"%c\",\"dt\":%d,\"score\":%lu}",
+                     H("hit"), e->hit.zone, e->hit.j, e->hit.dt_ms, (unsigned long)e->hit.score);
         break;
     case EV_MISS:
         n = snprintf(out, cap, HDR ",\"z\":%u}", H("miss"), e->miss.zone);
         break;
     case EV_END:
-        n = snprintf(out, cap, HDR ",\"score\":%lu,\"p\":%u,\"g\":%u,\"m\":%u,\"mc\":%u,\"acc\":%u}", H("end"),
-                     (unsigned long)e->end.score, e->end.perfect, e->end.good, e->end.miss,
-                     e->end.max_combo, e->end.acc_pct);
+        n = snprintf(out, cap, HDR ",\"score\":%lu,\"p\":%u,\"g\":%u,\"o\":%u,\"m\":%u,\"acc\":%u}", H("end"),
+                     (unsigned long)e->end.score, e->end.perfect, e->end.good, e->end.ok, e->end.miss,
+                     e->end.acc_pct);
         break;
     case EV_FAULT:
         n = snprintf(out, cap, HDR ",\"code\":\"%s\",\"z\":%u}", H("fault"), e->fault.code, e->fault.zone);
@@ -106,6 +105,14 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
     case EV_BATTLE:
         n = snprintf(out, cap, HDR ",\"me\":%lu,\"them\":%lu,\"res\":\"%s\"}", H("battle"),
                      (unsigned long)e->battle.me, (unsigned long)e->battle.them, e->battle.res);
+        break;
+    case EV_GO:    /* spec 7: the page plays MP3 position 0 at device time t0 */
+        n = snprintf(out, cap, HDR ",\"t0\":%lu,\"slot_us\":%lu,\"anchor_us\":%lu,\"off\":%d,\"speed\":%u}",
+                     H("go"), (unsigned long)e->go.t0_ms, (unsigned long)e->go.slot_us,
+                     (unsigned long)ANCHOR_US, e->go.offset_ms, e->go.speed_pct);
+        break;
+    case EV_POPUP: /* spec 4.4: the page owns the words; we only say which one */
+        n = snprintf(out, cap, HDR ",\"k\":\"%s\"}", H("popup"), e->popup.kind);
         break;
     default:
         return 0;
@@ -125,17 +132,16 @@ size_t proto_encode_peer(const peer_msg_t *m, char *out, size_t cap)
         n = snprintf(out, cap, "{\"t\":\"pack\",\"id\":%u,\"ok\":%d}", m->id, m->ok);
         break;
     case PM_START:
-        n = snprintf(out, cap, "{\"t\":\"pstart\",\"id\":%u,\"song\":%u,\"bpm\":%u,\"in\":%ld}",
-                     m->id, m->song, m->bpm, (long)m->in_us);
+        n = snprintf(out, cap, "{\"t\":\"pstart\",\"id\":%u,\"speed\":%u,\"in\":%ld}",
+                     m->id, m->speed_pct, (long)m->in_us);
         break;
     case PM_SCORE:
-        n = snprintf(out, cap, "{\"t\":\"pscore\",\"score\":%lu,\"combo\":%u}",
-                     (unsigned long)m->score, m->combo);
+        n = snprintf(out, cap, "{\"t\":\"pscore\",\"score\":%lu}", (unsigned long)m->score);
         break;
     case PM_END:
-        n = snprintf(out, cap, "{\"t\":\"pend\",\"id\":%u,\"score\":%lu,\"p\":%u,\"g\":%u,\"m\":%u,"
-                     "\"mc\":%u,\"acc\":%u}", m->id, (unsigned long)m->res.score, m->res.perfect,
-                     m->res.good, m->res.miss, m->res.max_combo, m->res.acc_pct);
+        n = snprintf(out, cap, "{\"t\":\"pend\",\"id\":%u,\"score\":%lu,\"p\":%u,\"g\":%u,\"o\":%u,"
+                     "\"m\":%u,\"acc\":%u}", m->id, (unsigned long)m->res.score, m->res.perfect,
+                     m->res.good, m->res.ok, m->res.miss, m->res.acc_pct);
         break;
     case PM_STOP:
         n = snprintf(out, cap, "{\"t\":\"pstop\",\"id\":%u}", m->id);
@@ -195,15 +201,13 @@ proto_result_t proto_decode_cmd(const char *line, cmd_t *out)
     if (!strcmp(cmd, "hello")) { out->type = CMD_HELLO; return PROTO_OK; }
     if (!strcmp(cmd, "stop"))  { out->type = CMD_STOP;  return PROTO_OK; }
     if (!strcmp(cmd, "start")) {
+        /* v1 has one dance: no "song", or "song":"reel1". Anything else -> -1,
+         * which the game task refuses with "bad_song". */
         out->type = CMD_START;
-        out->arg = -1;                               /* game task rejects -1 */
-        if (get_str(line, "song", s, sizeof s))
-            for (int i = 0; i < g_n_songs; i++)
-                if (!strcmp(s, g_songs[i].id)) out->arg = i;
+        out->arg = (!get_str(line, "song", s, sizeof s) || !strcmp(s, g_dance.id)) ? 0 : -1;
         return PROTO_OK;
     }
     if (!strcmp(cmd, "set") && get_str(line, "key", s, sizeof s) && get_int(line, "val", &v)) {
-        if (!strcmp(s, "bpm"))       { out->type = CMD_SET_BPM;    out->arg = v; return PROTO_OK; }
         if (!strcmp(s, "offset_ms")) { out->type = CMD_SET_OFFSET; out->arg = v; return PROTO_OK; }
         return PROTO_BAD_CMD;
     }
@@ -247,31 +251,29 @@ proto_result_t proto_decode_peer(const char *line, peer_msg_t *out)
         return PROTO_OK;
     }
     if (!strcmp(t, "pstart")) {
-        long song, bpm, in;
-        /* Validate everything (L15): never start on a song or tempo we don't have.
-         * "in" is at most 1 s: a stale start from long ago is refused, not obeyed. */
-        if (!get_range(line, "song", 0, g_n_songs - 1, &song) ||
-            !get_range(line, "bpm", 60, 200, &bpm) ||
-            !get_range(line, "in", 0, 1000000, &in)) return PROTO_BAD_CMD;
-        out->type = PM_START; out->song = song; out->bpm = bpm; out->in_us = in;
+        long speed, in;
+        /* Validate everything (L15): never start at a speed we can't play.
+         * "in" is at most 3 s: a stale start from long ago is refused, not obeyed. */
+        if (!get_range(line, "speed", 25, 200, &speed) ||
+            !get_range(line, "in", 0, 3000000, &in)) return PROTO_BAD_CMD;
+        out->type = PM_START; out->speed_pct = speed; out->in_us = in;
         return PROTO_OK;
     }
     if (!strcmp(t, "pscore")) {
-        long score, combo;
-        if (!get_range(line, "score", 0, 0x7FFFFFFF, &score) ||
-            !get_range(line, "combo", 0, 65535, &combo)) return PROTO_BAD_CMD;
-        out->type = PM_SCORE; out->score = score; out->combo = combo;
+        long score;
+        if (!get_range(line, "score", 0, 0x7FFFFFFF, &score)) return PROTO_BAD_CMD;
+        out->type = PM_SCORE; out->score = score;
         return PROTO_OK;
     }
     if (!strcmp(t, "pend")) {
-        long s, p, g, m, mc, acc;
+        long s, p, g, o, m, acc;
         if (!get_range(line, "score", 0, 0x7FFFFFFF, &s) ||
             !get_range(line, "p", 0, 65535, &p) || !get_range(line, "g", 0, 65535, &g) ||
-            !get_range(line, "m", 0, 65535, &m) || !get_range(line, "mc", 0, 65535, &mc) ||
+            !get_range(line, "o", 0, 65535, &o) || !get_range(line, "m", 0, 65535, &m) ||
             !get_range(line, "acc", 0, 100, &acc)) return PROTO_BAD_CMD;
         out->type = PM_END;
-        out->res = (round_result_t){ .score = s, .perfect = p, .good = g, .miss = m,
-                                     .max_combo = mc, .acc_pct = acc };
+        out->res = (round_result_t){ .score = s, .perfect = p, .good = g, .ok = o, .miss = m,
+                                     .acc_pct = acc };
         return PROTO_OK;
     }
     return PROTO_BAD_CMD;

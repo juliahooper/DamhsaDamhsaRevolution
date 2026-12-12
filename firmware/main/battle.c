@@ -13,7 +13,7 @@ static int cmp(uint32_t x, uint32_t y) { return (x > y) - (x < y); }
 int battle_winner(const round_result_t *a, const round_result_t *b)
 {
     int r = cmp(a->score, b->score);
-    if (r == 0) r = cmp(a->acc_pct, b->acc_pct);       /* tie-break 1 */
-    if (r == 0) r = cmp(a->max_combo, b->max_combo);   /* tie-break 2 */
+    if (r == 0) r = cmp(a->perfect, b->perfect);       /* tie-break 1: more perfects */
+    if (r == 0) r = cmp(b->miss, a->miss);             /* tie-break 2: FEWER misses  */
     return r;
 }

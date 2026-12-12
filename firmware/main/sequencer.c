@@ -1,116 +1,108 @@
 /*
- * sequencer.c - highest-priority task. Woken by the beat clock ISR every
- * subdivision. Plays the next note, lights the cue LEDs, tells the judge the
- * time, and sends beat + cue events to the screen.
+ * sequencer.c - highest-priority task. Woken by the beat clock ISR once per
+ * SLOT (one "1 / e / & / a", 263 ms). Lights the cue LEDs for the next slot,
+ * tells the judge the time, and sends beat + cue events to the screen.
  *
- * Deadline 2 ms: a late note is audible. Everything here is O(1) and
+ * The music is the MP3 on the laptop; this task only keeps its time. The
+ * ticks land exactly on the slots of the MP3:
+ *
+ *     T0 = the esp_timer time of MP3 position 0 (chosen by game.c)
+ *     tick k = T0 + ANCHOR_US + k * slot_us        (k = slot number)
+ *
+ * Deadline 2 ms: a late cue LED is visible. Everything here is O(1) and
  * never blocks, so its worst-case execution time (WCET) is tiny (L8).
  */
 #include "app.h"
 #include "sequencer.h"
 #include "beat_clock.h"
 #include "audio_leds.h"
-#include "songs.h"
+#include "dance.h"
 #include "esp_timer.h"
 
-#define LOOKAHEAD_BEATS 4          /* screen sees notes 4 beats early */
+#define LOOKAHEAD_SLOTS (4 * 4)    /* screen sees steps 4 counts early */
 
-static const song_t   *s_song;
-static uint32_t        s_period_us;
-static int32_t         s_offset_us;
+static const dance_t  *s_dance;
+static uint32_t        s_slot_us;
 static volatile bool   s_running;
-static bool            s_melody;          /* two-player: only the round's leader plays the tune */
-static int32_t         s_sub;             /* negative during the count-in */
-static int64_t         s_t0_us;           /* time of sub 0 */
+static int32_t         s_slot;            /* slot of the latest tick */
+static int32_t         s_end_slot;        /* 1 count after the last step (spec 3) */
+static int64_t         s_t0_us;           /* MP3 position 0 */
 static uint16_t        s_cue_idx, s_led_idx;   /* chart cursors */
-
-/* first_tick_us = 0: start now (first count-in click one period from now).
- * Otherwise the first count-in click lands exactly at that esp_timer time. */
-void seq_start_at(uint8_t song, uint16_t bpm, int16_t offset_ms, int64_t first_tick_us, bool melody)
-{
-    /* Written before the timer starts, so the first tick sees complete data. */
-    s_song      = &g_songs[song];
-    s_period_us = song_period_us(s_song, bpm) * SLOWDOWN;
-    s_offset_us = offset_ms * 1000;
-    s_sub       = -(COUNTDOWN_BEATS * s_song->subs_per_beat) - 1;
-    s_cue_idx = s_led_idx = 0;
-    s_melody    = melody;
-    s_running   = true;
-    if (first_tick_us) beat_clock_start_at(s_period_us, first_tick_us);
-    else               beat_clock_start(s_period_us);
-}
-
-void seq_start(uint8_t song, uint16_t bpm, int16_t offset_ms)
-{
-    seq_start_at(song, bpm, offset_ms, 0, true);       /* single-player: as before */
-}
-
-void seq_stop(void)
-{
-    s_running = false;
-    beat_clock_stop();
-    buzzer_note(0);
-    for (int z = 0; z < N_ZONES; z++) led_set(z, LED_OFF);
-}
 
 static void judge_post(const jq_msg_t *m)
 {
     if (xQueueSend(g_judge_q, m, 0) != pdTRUE) g_drops_rt++;
 }
 
+void seq_start(const dance_t *d, int64_t t0_us, uint32_t slot_us, int16_t offset_ms)
+{
+    /* Written before the timer starts, so the first tick sees complete data. */
+    s_dance   = d;
+    s_slot_us = slot_us;
+    s_t0_us   = t0_us;
+    s_end_slot = (d->n_steps ? d->chart[d->n_steps - 1].slot : 0) + 4;
+    s_cue_idx = s_led_idx = 0;
+
+    /* First tick = slot 0. If that moment has already passed (a late start),
+     * join at the next slot instead, so tick k is still slot k. */
+    int64_t first = t0_us + ANCHOR_US;
+    int32_t k0 = 0;
+    int64_t now = esp_timer_get_time();
+    if (first < now) {
+        k0 = (int32_t)((now - first) / slot_us) + 1;
+        first += (int64_t)k0 * slot_us;
+    }
+    s_slot = k0 - 1;                     /* on_tick increments before use */
+
+    /* The judge works out every step time from T0 itself (L10: tell it once). */
+    jq_msg_t m = { .type = JQ_START, .t_us = t0_us, .slot_us = slot_us,
+                   .offset_us = offset_ms * 1000 };
+    judge_post(&m);
+
+    s_running = true;
+    beat_clock_start_at(slot_us, first);
+}
+
+void seq_stop(void)
+{
+    s_running = false;
+    beat_clock_stop();
+    for (int z = 0; z < N_ZONES; z++) led_set(z, LED_OFF);
+}
+
 static void on_tick(int64_t tick_us)
 {
-    const song_t *s = s_song;
-    const int spb = s->subs_per_beat;
-    s_sub++;
+    const dance_t *d = s_dance;
+    s_slot++;
 
-    /* First tick of the count-in: now we know exactly when sub 0 will be. */
-    if (s_sub == -(COUNTDOWN_BEATS * spb)) {
-        s_t0_us = tick_us + (int64_t)(-s_sub) * s_period_us;
-        jq_msg_t m = { .type = JQ_START, .t_us = s_t0_us, .period_us = s_period_us,
-                       .offset_us = s_offset_us, .song = (uint8_t)(s - g_songs) };
-        judge_post(&m);
-    }
-
-    /* 1. Sound: count-in clicks, then the melody. */
-    if (s_sub < 0) {
-        if (s_sub % spb == 0)
-            buzzer_click(s_sub == -(COUNTDOWN_BEATS * spb) ? 1760 : 880, 40);
-    } else if (s_sub < s->len_subs) {
-        uint8_t n = s->melody[s_sub];
-        if (s_melody && n != N_HOLD) buzzer_note(g_note_hz[n]);   /* follower: silent */
-    } else {
-        buzzer_note(0);
-    }
-
-    /* 2. Beat event: the screen locks its scrolling to these. */
-    if (s_sub % spb == 0) {
-        event_t e = { .type = EV_BEAT, .t_ms = tick_us / 1000, .beat.n = s_sub / spb };
+    /* 1. Beat event on every count ("1"): the screen locks its scrolling to these. */
+    if (s_slot % 4 == 0) {
+        event_t e = { .type = EV_BEAT, .t_ms = tick_us / 1000, .beat.n = s_slot / 4 + 1 };
         post_event(&e);
     }
 
-    /* 3. Cue LEDs: glow the pads needed on the NEXT subdivision. */
-    while (s_led_idx < s->n_steps && s->chart[s_led_idx].sub < s_sub + 1) s_led_idx++;
-    uint8_t next = (s_led_idx < s->n_steps && s->chart[s_led_idx].sub == s_sub + 1)
-                   ? s->chart[s_led_idx].mask : 0;
+    /* 2. Cue LEDs: glow the squares needed on the NEXT slot. */
+    while (s_led_idx < d->n_steps && d->chart[s_led_idx].slot < s_slot + 1) s_led_idx++;
+    uint8_t next = (s_led_idx < d->n_steps && d->chart[s_led_idx].slot == s_slot + 1)
+                   ? d->chart[s_led_idx].pads : 0;
     for (int z = 0; z < N_ZONES; z++) led_set(z, (next & (1 << z)) ? LED_CUE : LED_OFF);
 
-    /* 4. Cue events: tell the screen about notes LOOKAHEAD beats ahead. */
-    while (s_cue_idx < s->n_steps &&
-           s->chart[s_cue_idx].sub <= s_sub + LOOKAHEAD_BEATS * spb) {
-        const step_t *st = &s->chart[s_cue_idx++];
-        int64_t due = s_t0_us + (int64_t)st->sub * s_period_us + s_offset_us;
+    /* 3. Cue events: tell the screen about steps 4 counts ahead. "due" is when
+     *    the step is in the MUSIC (no offset): the screen draws it on the beat. */
+    while (s_cue_idx < d->n_steps && d->chart[s_cue_idx].slot <= s_slot + LOOKAHEAD_SLOTS) {
+        const step_t *st = &d->chart[s_cue_idx++];
+        int64_t due = s_t0_us + slot_time_us(st->slot, ANCHOR_US, s_slot_us);
         event_t e = { .type = EV_CUE, .t_ms = tick_us / 1000,
-                      .cue = { .mask = st->mask, .due_ms = (uint32_t)(due / 1000) } };
+                      .cue = { .mask = st->pads, .due_ms = (uint32_t)(due / 1000) } };
         post_event(&e);
     }
 
-    /* 5. Let the judge sweep for missed steps. */
+    /* 4. Let the judge sweep for missed steps. */
     jq_msg_t t = { .type = JQ_TICK, .t_us = tick_us };
     judge_post(&t);
 
-    /* 6. End of song, one beat after the last note. */
-    if (s_sub >= s->len_subs + spb) {
+    /* 5. End of the dance, 1 count after the last step. */
+    if (s_slot >= s_end_slot) {
         jq_msg_t m = { .type = JQ_END };
         judge_post(&m);
         cmd_t c = { .type = CMD_SONG_DONE };

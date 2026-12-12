@@ -38,10 +38,10 @@ proto_result_t proto_decode_cmd(const char *line, cmd_t *out);
  * Board-to-board messages (two-player). SAME framing, SAME CRC, SAME ack/retry
  * idea as the host link: only the message names are new.
  *
- *   {"t":"pstart","id":812,"song":0,"bpm":100,"in":294771}*1A2B   start a round
+ *   {"t":"pstart","id":812,"speed":100,"in":994771}*1A2B   start: MP3 position 0 in X us
  *   {"t":"pack","id":812,"ok":1}*....                              ack (ok 0 = refused)
- *   {"t":"pscore","score":2400,"combo":12}*....                    live score, no ack
- *   {"t":"pend","id":813,"score":..,"p":..,"g":..,"m":..,"mc":..,"acc":..}*....
+ *   {"t":"pscore","score":24}*....                             live score, no ack
+ *   {"t":"pend","id":813,"score":..,"p":..,"g":..,"o":..,"m":..,"acc":..}*....
  *   {"t":"pstop","id":814}*....                                    stop both boards
  *   {"t":"phello"}*....                                            heartbeat, 1 Hz
  *

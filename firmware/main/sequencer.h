@@ -1,8 +1,7 @@
 #pragma once
 #include <stdint.h>
-/* Sequencer: runs the song, one step per beat-clock tick. Called by game task. */
-#include <stdbool.h>
-void seq_start(uint8_t song, uint16_t bpm, int16_t offset_ms);
-/* Two-player: first count-in click at an exact esp_timer time; melody off on the follower. */
-void seq_start_at(uint8_t song, uint16_t bpm, int16_t offset_ms, int64_t first_tick_us, bool melody);
+#include "dance.h"
+/* Sequencer: keeps the dance's time, one tick per slot. Called by the game task.
+ * t0_us = esp_timer time of MP3 position 0; the first tick is t0 + ANCHOR_US. */
+void seq_start(const dance_t *d, int64_t t0_us, uint32_t slot_us, int16_t offset_ms);
 void seq_stop(void);

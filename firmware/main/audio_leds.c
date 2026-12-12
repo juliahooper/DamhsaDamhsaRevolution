@@ -21,24 +21,25 @@ static const int s_led_pins[N_ZONES] = LED_PINS;
 /* Lookup table (L9): perceived brightness -> duty. Roughly gamma 2.2. */
 static const uint16_t s_led_duty[] = { [LED_OFF] = 0, [LED_CUE] = 30,
                                        [LED_GOOD] = 300, [LED_PERFECT] = 1023 };
-static esp_timer_handle_t s_click_off;
+static esp_timer_handle_t s_tune_timer;
 
-/* A short tune (win/lose jingle) is played by the SAME one-shot timer as the
- * clicks: each time it fires, play the next note and re-arm. Nobody waits.
- * Game task (core 1) starts it, the timer task (core 0) steps it -> spinlock (L7). */
+/* Every sound is a short tune (feedback tone, battle jingle) played by ONE
+ * one-shot timer: each time it fires, play the next note and re-arm. Nobody
+ * waits, so the judge can start a tone without blocking (DANCE_SPEC 4.4).
+ * Judge/game (core 1) start it, the timer task (core 0) steps it -> spinlock (L7). */
 static portMUX_TYPE  s_tune_mux = portMUX_INITIALIZER_UNLOCKED;
 static const tone_t *s_tune;
 static int           s_tune_left;
 
-static void click_off_cb(void *arg)
+static void tune_step_cb(void *arg)
 {
     const tone_t *t = NULL;
     portENTER_CRITICAL(&s_tune_mux);
     if (s_tune_left > 0) { t = s_tune++; s_tune_left--; }
     portEXIT_CRITICAL(&s_tune_mux);
-    if (!t) { buzzer_note(0); return; }                 /* tune over (or a plain click) */
+    if (!t) { buzzer_note(0); return; }                 /* tune over: silence */
     buzzer_note(t->hz);
-    esp_timer_start_once(s_click_off, t->ms * 1000);
+    esp_timer_start_once(s_tune_timer, t->ms * 1000);
 }
 
 void audio_leds_init(void)
@@ -62,8 +63,8 @@ void audio_leds_init(void)
         ESP_ERROR_CHECK(ledc_channel_config(&c));
     }
 
-    esp_timer_create_args_t a = { .callback = click_off_cb, .name = "click" };
-    ESP_ERROR_CHECK(esp_timer_create(&a, &s_click_off));
+    esp_timer_create_args_t a = { .callback = tune_step_cb, .name = "tune" };
+    ESP_ERROR_CHECK(esp_timer_create(&a, &s_tune_timer));
 }
 
 void buzzer_note(uint16_t hz)
@@ -79,22 +80,20 @@ void buzzer_note(uint16_t hz)
 
 void buzzer_tune(const tone_t *tune, int n)
 {
-    esp_timer_stop(s_click_off);
+    esp_timer_stop(s_tune_timer);                       /* a new tune replaces the old */
     portENTER_CRITICAL(&s_tune_mux);
     s_tune = tune;
     s_tune_left = n;
     portEXIT_CRITICAL(&s_tune_mux);
-    esp_timer_start_once(s_click_off, 1000);            /* first note in 1 ms */
+    esp_timer_start_once(s_tune_timer, 1000);           /* first note in 1 ms */
 }
 
-void buzzer_click(uint16_t hz, uint32_t ms)
+/* Streak feedback (DANCE_SPEC 4.3): short, so it never covers the music for long. */
+void buzzer_feedback(bool happy)
 {
-    portENTER_CRITICAL(&s_tune_mux);
-    s_tune_left = 0;                                    /* a new round cancels any tune */
-    portEXIT_CRITICAL(&s_tune_mux);
-    buzzer_note(hz);
-    esp_timer_stop(s_click_off);                        /* ok if not running */
-    esp_timer_start_once(s_click_off, ms * 1000);
+    static const tone_t HAPPY[] = { {784, 70}, {1047, 110} };   /* up: G5 -> C6   */
+    static const tone_t SAD[]   = { {392, 110}, {294, 160} };   /* down: G4 -> D4 */
+    buzzer_tune(happy ? HAPPY : SAD, 2);
 }
 
 void led_set(int zone, led_level_t level)

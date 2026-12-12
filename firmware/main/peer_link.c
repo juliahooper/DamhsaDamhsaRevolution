@@ -54,14 +54,13 @@ static void on_message(const peer_msg_t *m, int64_t t_rx_us, size_t frame_len)
         c.ack.ok = m->ok;
         break;
     case PM_START: {
-        /* The leader sent "first tick in X us", measured just before the first
-         * byte left. Our clock: the frame then took frame_len x 10 bits / baud
-         * on the wire (L8, L11: ~5 ms for 60 bytes), plus a fixed rx delay. */
+        /* The leader sent "MP3 position 0 is in X us", measured just before the
+         * first byte left. Our clock: the frame then took frame_len x 10 bits /
+         * baud on the wire (L8, L11: ~4 ms for 45 bytes), plus a fixed rx delay. */
         int64_t wire_us = (int64_t)frame_len * 10 * 1000000 / PEER_BAUD;
         c.type = CMD_PEER_START;
-        c.arg = m->song;
-        c.start.bpm = m->bpm;
-        c.start.first_tick_us = t_rx_us + m->in_us - wire_us - PEER_RX_FIXED_US;
+        c.start.speed_pct = m->speed_pct;
+        c.start.t0_us = t_rx_us + m->in_us - wire_us - PEER_RX_FIXED_US;
         break;
     }
     case PM_SCORE:
@@ -133,7 +132,7 @@ static bool send_frame(peer_msg_t *m)
          * leaves, so how long the message waited on THIS board doesn't matter.
          * Wait for the line to be idle first so our frame isn't behind another. */
         uart_wait_tx_done(UART, pdMS_TO_TICKS(20));
-        int64_t in = m->first_tick_us - esp_timer_get_time();
+        int64_t in = m->t0_us - esp_timer_get_time();
         if (in < 5000) return false;                  /* too late to sync: give up */
         m->in_us = in;
     }

@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "app_main.c" "pads.c" "beat_clock.c" "audio_leds.c" "songs.c"
+    SRCS "app_main.c" "pads.c" "beat_clock.c" "audio_leds.c" "dance_reel1.c" "score.c"
          "sequencer.c" "judge.c" "game.c" "protocol.c" "host_link.c"
          "monitor.c" "cloud.c" "battle.c" "peer_link.c"
     INCLUDE_DIRS "."
