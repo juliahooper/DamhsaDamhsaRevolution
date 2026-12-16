@@ -21,10 +21,10 @@
 
   /* Lane order on screen = square index from the board (dance.h): LB LF RF RB. */
   const LANES = [
-    { key: 'LB', name: 'Left back',   color: '#ff4f9a' },
-    { key: 'LF', name: 'Left front',  color: '#3fb6ff' },
-    { key: 'RF', name: 'Right front', color: '#ff9a2e' },
-    { key: 'RB', name: 'Right back',  color: '#3ee07a' },
+    { key: 'LB', name: 'Left back',   color: '#3f8cff' },   /* blue   */
+    { key: 'LF', name: 'Left front',  color: '#ff5fb0' },   /* pink   */
+    { key: 'RF', name: 'Right front', color: '#a35cff' },   /* purple */
+    { key: 'RB', name: 'Right back',  color: '#fff04a' },   /* yellow */
   ];
 
   /* The board's judgement letters -> the big stamp. Change the words here. */
@@ -116,7 +116,7 @@
       this.missAt = [-1e9, -1e9, -1e9, -1e9];
       this.hitAt = [-1e9, -1e9, -1e9, -1e9];
       this.shakeAt = -1e9;
-      this.countIn = null;
+      this.plan = null;      /* from the go event: times the count-in */
       this.ended = false;
       this.beatAt = -1e9;
       this.shown = 0;          /* the score on screen rolls towards the real one */
@@ -125,10 +125,21 @@
       this.lastDraw = null;
     }
 
-    /* The board's beat: every count of the music. */
-    onBeat(n, now) {
-      this.beatAt = now;
-      this.countIn = { n, at: now };
+    /* The board's beat: every beat of the music (one slot). n = count, b = beat
+     * in the count (0 = its "1"). at = when the board ticked, on our clock. */
+    onBeat(n, b, at) {
+      this.beatAt = at;
+    }
+
+    /* go: MP3 position 0 is at device ms t0. Remember what the count-in needs:
+     * the slot length, the anchor, and the "1" of the first step's count. */
+    onGo(m) {
+      this.plan = {
+        t0: m.t0,
+        slotMs: m.slot_us / 1000,
+        anchorMs: m.anchor_us / 1000,
+        start: Math.floor((m.first || 0) / 4) * 4,
+      };
     }
 
     /* ---------- messages from the board ---------- */
@@ -469,19 +480,38 @@
       this._drawCountIn(ctx, now, g, u);
     }
 
-    /* The music starts at count 13 (START_COUNT in app.h), so counts 13-16 are
-     * the lead-in, counted like a teacher: a big gold "5, 6, 7, 8" with a ring
-     * of 4 dots filling up. The first step on 17 gets "Damhsa!" (dance!). */
+    /* Where we are in the count-in: the 4 beats (slots) before the count that
+     * holds the first step. On Cooley's Reel the first step is on count 9, so this
+     * is the 4 beats of count 8 (12.71-14.14 s into the MP3).
+     * Worked out from the go event's t0 on the board's clock, so it lands on the
+     * clicks themselves, not on when a message arrived. Returns {k, age}:
+     * k = 1..4 for "5, 6, 7, 8", k = 5 for "Damhsa!", or null. */
+    _countInAt(now) {
+      const p = this.plan;
+      const nowDev = p && this.link ? this.link.perfToDev(now) : null;
+      if (nowDev === null) return null;
+      const s = (nowDev - p.t0 - p.anchorMs) / p.slotMs;     /* slot number, fractional */
+      if (s >= p.start) {
+        const age = (s - p.start) * p.slotMs;
+        return age <= 900 ? { k: 5, age } : null;
+      }
+      const k = Math.floor(s) - (p.start - 4) + 1;
+      if (k < 1) return null;
+      return { k, age: (s - Math.floor(s)) * p.slotMs };
+    }
+
+    /* The lead-in, counted like a teacher: a big gold "5, 6, 7, 8" with a ring
+     * of 4 dots filling up, then "Damhsa!" (dance!) on the first step's count. */
     _drawCountIn(ctx, now, g, u) {
-      const c = this.countIn;
-      if (!c || c.n < 13 || c.n > 17) return;
-      const age = now - c.at;
+      const c = this._countInAt(now);
+      if (!c) return;
+      const age = c.age;
       const cx = g.cx, cy = lerp(g.topY, g.recvY, 0.42);
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
-      if (c.n === 17) {
+      if (c.k === 5) {
         if (age > 900) { ctx.restore(); return; }
         const k = age / 900;
         const sc = age < 140 ? lerp(0.5, 1.15, age / 140) : lerp(1.15, 1, Math.min(1, (age - 140) / 160));
@@ -500,7 +530,7 @@
       }
 
       /* the ring: one dot per count, filled up to this one */
-      const R = 120 * u, k = c.n - 12;              /* 1..4 */
+      const R = 120 * u, k = c.k;                   /* 1..4 */
       for (let i = 0; i < 4; i++) {
         const a = -Math.PI / 2 + (i / 4) * Math.PI * 2;
         const on = i < k;

@@ -42,6 +42,10 @@
   const audio = {
     ctx: null, buf: null, src: null, gain: null, el: null,
     state: 'none',      /* none | loading | ready | missing */
+    pending: null,      /* a playAt that came in while the MP3 was still decoding */
+    /* Download the MP3 as soon as the page opens: decoding needs the AudioContext,
+     * which only exists after a click, but the bytes can be here already. */
+    bytes: fetch('audio/cooleys.mp3').catch(() => null),
 
     unlock() {
       if (!this.ctx) {
@@ -55,14 +59,15 @@
       this.state = 'loading';
       updateMusicNote();
       try {
-        const r = await fetch('audio/reel1.mp3');
-        if (r.status === 404) { this.state = 'missing'; updateMusicNote(); return; }   /* not added yet */
+        const r = await this.bytes;
+        if (!r) throw new Error('fetch failed');
+        if (r.status === 404) { this.state = 'missing'; this.pending = null; updateMusicNote(); return; }   /* not added yet */
         if (!r.ok) throw new Error(r.status);
         this.buf = await this.ctx.decodeAudioData(await r.arrayBuffer());
         this.state = 'ready';
       } catch (e) {
         /* Opened as a file, or the MP3 isn't in web/audio yet. Try a plain <audio>. */
-        this.el = new Audio('audio/reel1.mp3');
+        this.el = new Audio('audio/cooleys.mp3');
         this.el.preload = 'auto';
         this.state = await new Promise((res) => {
           this.el.addEventListener('canplaythrough', () => res('ready'), { once: true });
@@ -71,11 +76,16 @@
         if (this.state === 'missing') this.el = null;
       }
       updateMusicNote();
+      /* A round started while we were decoding: start the music now, joining part-way. */
+      const p = this.pending;
+      this.pending = null;
+      if (p && this.state === 'ready') this.playAt(p.at, p.rate);
     },
 
     /* Start so that MP3 position 0 plays at performance.now() time `at`. */
     playAt(at, rate) {
       this.stop(0);
+      if (this.state === 'loading') { this.pending = { at, rate }; return; }
       if (this.buf && this.ctx) {
         let when, ts = this.ctx.getOutputTimestamp ? this.ctx.getOutputTimestamp() : null;
         if (ts && ts.performanceTime > 0) when = ts.contextTime + (at - ts.performanceTime) / 1000;
@@ -85,7 +95,7 @@
         if (when < nowC) { offset = (nowC - when) * rate; when = nowC; }   /* late: join part-way */
         this.gain = this.ctx.createGain();
         this.gain.connect(this.ctx.destination);
-        if (offset > 0) {                 /* joining mid-tune (count 13): a quick fade, not a click */
+        if (offset > 0) {                 /* joining mid-tune (a late start): a quick fade, not a click */
           this.gain.gain.setValueAtTime(0, when);
           this.gain.gain.linearRampToValueAtTime(1, when + 0.1);
         }
@@ -105,6 +115,7 @@
 
     stop(fadeMs) {
       clearTimeout(this.elTimer);
+      this.pending = null;
       if (this.src) {
         const src = this.src, g = this.gain, t = this.ctx.currentTime;
         g.gain.setValueAtTime(g.gain.value, t);
@@ -132,7 +143,7 @@
 
   function updateMusicNote() {
     const n = $('music-note');
-    n.textContent = audio.state === 'missing' ? 'No music file yet: add web/audio/reel1.mp3. You will hear ticks instead.'
+    n.textContent = audio.state === 'missing' ? 'No music file yet: add web/audio/cooleys.mp3. You will hear ticks instead.'
       : audio.state === 'loading' ? 'Loading the music…' : '';
     const len = audio.buf ? audio.buf.duration : audio.el ? audio.el.duration : NaN;   /* the player's track length */
     if (isFinite(len)) $('lcd-len').textContent = `${Math.floor(len / 60)}:${String(Math.floor(len % 60)).padStart(2, '0')}`;
@@ -342,6 +353,7 @@
         if (screen !== 'play') enterPlay();
         hw.reset();
         hw.link = links[i];
+        hw.onGo(m);                       /* times the count-in bar from t0 */
         ends[i] = null;
         if (i === 0) {
           battle = null;
@@ -350,13 +362,17 @@
         }
         break;
 
-      case 'beat':
-        if (hw) hw.onBeat(m.n, now);
+      case 'beat': {
+        /* One per beat of the music (every slot); b = 0 is the "1" of a count.
+         * Pulse at the board's tick time, not when the line arrived over USB. */
+        const at = links[i].devToPerf(m.ts);
+        if (hw) hw.onBeat(m.n, m.b || 0, at === null ? now : Math.min(at, now));
         if (i === 0) {
-          body.classList.toggle('kick', m.n % 2 === 0);
-          audio.click(m.n % 4 === 1);
+          body.classList.toggle('kick', ((m.n - 1) * 4 + (m.b || 0)) % 2 === 1);
+          audio.click(!m.b);
         }
         break;
+      }
 
       case 'cue':  if (hw) hw.onCue(m.m, m.due); break;
       case 'hit':
@@ -600,7 +616,7 @@
 
   function startDemo() {
     demo = true;
-    mocks[0] = new DDR.MockBoard({ longChart: new URLSearchParams(location.search).has('long') });
+    mocks[0] = new DDR.MockBoard({});
     links[0].attachMock(mocks[0]);
   }
 
@@ -608,7 +624,7 @@
   function demoBoard2(on) {
     if (!demo) return;
     if (on && !mocks[1]) {
-      mocks[1] = new DDR.MockBoard({ bot: true, longChart: mocks[0].opts.longChart });
+      mocks[1] = new DDR.MockBoard({ bot: true });
       mocks[0].peer = mocks[1];
       mocks[1].peer = mocks[0];
       links[1].attachMock(mocks[1]);
@@ -639,7 +655,7 @@
   $('b-start').onclick = async () => {
     audio.unlock();
     if (mocks[0]) mocks[0].opts.bot = $('bot').checked;
-    const r = await links[0].send('start', { song: 'reel1' }).catch(() => null);
+    const r = await links[0].send('start', { song: 'cooleys' }).catch(() => null);
     if (!r) toast("Board 1 didn't answer. Check the cable.");
     else if (!r.ok) toast('Board 1 said no: ' + r.err);
   };

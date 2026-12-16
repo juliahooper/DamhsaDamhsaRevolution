@@ -74,7 +74,7 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
                      e->state.speed_pct, e->state.players);
         break;
     case EV_BEAT:
-        n = snprintf(out, cap, HDR ",\"n\":%d}", H("beat"), e->beat.n);
+        n = snprintf(out, cap, HDR ",\"n\":%d,\"b\":%u}", H("beat"), e->beat.n, e->beat.b);
         break;
     case EV_CUE:
         n = snprintf(out, cap, HDR ",\"m\":%u,\"due\":%lu}", H("cue"), e->cue.mask, (unsigned long)e->cue.due_ms);
@@ -106,11 +106,12 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
         n = snprintf(out, cap, HDR ",\"me\":%lu,\"them\":%lu,\"res\":\"%s\"}", H("battle"),
                      (unsigned long)e->battle.me, (unsigned long)e->battle.them, e->battle.res);
         break;
-    case EV_GO:    /* spec 7: MP3 position 0 is at device time t0 (in the past: the
-                      page joins part-way, at START_COUNT) */
-        n = snprintf(out, cap, HDR ",\"t0\":%ld,\"slot_us\":%lu,\"anchor_us\":%lu,\"off\":%d,\"speed\":%u}",
+    case EV_GO:    /* spec 7: MP3 position 0 is at device time t0 (just ahead: the page
+                      plays from the top). first = slot of the first step, so the page
+                      can time the count-in bar before it */
+        n = snprintf(out, cap, HDR ",\"t0\":%ld,\"slot_us\":%lu,\"anchor_us\":%lu,\"off\":%d,\"speed\":%u,\"first\":%u}",
                      H("go"), (long)e->go.t0_ms, (unsigned long)e->go.slot_us,
-                     (unsigned long)ANCHOR_US, e->go.offset_ms, e->go.speed_pct);
+                     (unsigned long)ANCHOR_US, e->go.offset_ms, e->go.speed_pct, e->go.first);
         break;
     case EV_POPUP: /* spec 4.4: the page owns the words; we only say which one */
         n = snprintf(out, cap, HDR ",\"k\":\"%s\"}", H("popup"), e->popup.kind);
@@ -202,7 +203,7 @@ proto_result_t proto_decode_cmd(const char *line, cmd_t *out)
     if (!strcmp(cmd, "hello")) { out->type = CMD_HELLO; return PROTO_OK; }
     if (!strcmp(cmd, "stop"))  { out->type = CMD_STOP;  return PROTO_OK; }
     if (!strcmp(cmd, "start")) {
-        /* v1 has one dance: no "song", or "song":"reel1". Anything else -> -1,
+        /* v1 has one dance: no "song", or "song":"cooleys". Anything else -> -1,
          * which the game task refuses with "bad_song". */
         out->type = CMD_START;
         out->arg = (!get_str(line, "song", s, sizeof s) || !strcmp(s, g_dance.id)) ? 0 : -1;

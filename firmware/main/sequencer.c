@@ -1,6 +1,6 @@
 /*
  * sequencer.c - highest-priority task. Woken by the beat clock ISR once per
- * SLOT (one "1 / e / & / a", 263 ms). Lights the cue strip for the next slot,
+ * SLOT (one "1 / e / & / a" = one beat, 429 ms). Lights the cue strip for the next slot,
  * tells the judge the time, and sends beat + cue events to the screen.
  *
  * The music is the MP3 on the laptop; this task only keeps its time. The
@@ -43,15 +43,16 @@ void seq_start(const dance_t *d, int64_t t0_us, uint32_t slot_us, int16_t offset
     s_end_slot = (d->n_steps ? d->chart[d->n_steps - 1].slot : 0) + 4;
     s_cue_idx = s_led_idx = 0;
 
-    /* First tick = slot 0. If that moment has already passed (a late start),
-     * join at the next slot instead, so tick k is still slot k. */
-    int64_t first = t0_us + ANCHOR_US;
-    int32_t k0 = 0;
+    /* First tick = the first slot still to come, so tick k is always slot k.
+     * Slot 0 is count 1; slots before it are negative (the click bar at the top
+     * of the MP3 is slots -4..-1). Starting there lets the cues for the first
+     * steps reach the screen before count 1. A late start (the other board)
+     * joins part-way through instead. */
     int64_t now = esp_timer_get_time();
-    if (first < now) {
-        k0 = (int32_t)((now - first) / slot_us) + 1;
-        first += (int64_t)k0 * slot_us;
-    }
+    int64_t ahead = (t0_us + ANCHOR_US) - now;           /* time until slot 0 */
+    int32_t k0 = ahead >= 0 ? -(int32_t)(ahead / slot_us)                 /* floor towards slot 0 */
+                            : (int32_t)((-ahead + slot_us - 1) / slot_us); /* round up past now   */
+    int64_t first = t0_us + slot_time_us(0, ANCHOR_US, slot_us) + (int64_t)k0 * slot_us;
     s_slot = k0 - 1;                     /* on_tick increments before use */
 
     /* The judge works out every step time from T0 itself (L10: tell it once). */
@@ -75,9 +76,12 @@ static void on_tick(int64_t tick_us)
     const dance_t *d = s_dance;
     s_slot++;
 
-    /* 1. Beat event on every count ("1"): the screen locks its scrolling to these. */
-    if (s_slot % 4 == 0) {
-        event_t e = { .type = EV_BEAT, .t_ms = tick_us / 1000, .beat.n = s_slot / 4 + 1 };
+    /* 1. Beat event on every slot from count 1: one slot is one beat of the
+     *    music. The page pulses and clicks on these (accent on b = 0, the "1");
+     *    it times the click-bar count-in itself, from the go event's t0. */
+    if (s_slot >= 0) {
+        event_t e = { .type = EV_BEAT, .t_ms = tick_us / 1000,
+                      .beat = { .n = s_slot / 4 + 1, .b = s_slot % 4 } };
         post_event(&e);
     }
 

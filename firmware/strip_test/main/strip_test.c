@@ -3,8 +3,8 @@
  *
  * Wiring: GPIO16 -> 220R -> DIN, 5V -> 5V, GND -> GND.
  * Pass 1: blocks of 10 LEDs light dim red, then green, then blue, along the strip.
- * Pass 2: the candidate square colours side by side, 5 LEDs each, for 8 s.
- * At most 25 LEDs are lit, dimly, so USB power is enough.
+ * Pass 2: the four square colours side by side, 5 LEDs each, for 8 s.
+ * At most 20 LEDs are lit, dimly, so USB power is enough.
  */
 #include <stdio.h>
 #include <string.h>
@@ -58,8 +58,9 @@ void app_main(void)
     static const struct { const char *name; uint8_t r, g, b; } RGB[] = {
         { "red", DIM, 0, 0 }, { "green", 0, DIM, 0 }, { "blue", 0, 0, DIM } };
     static const struct { const char *name; uint8_t r, g, b; } CUE[] = {
-        { "yellow", 40, 28, 0 }, { "blue", 0, 0, 40 }, { "pink", 40, 0, 16 },
-        { "green", 0, 40, 0 },   { "orange", 40, 10, 0 } };
+        /* same values as SQUARE_RGB in ../../main/audio_leds.c */
+        { "LB blue", 0, 20, 64 }, { "LF pink", 64, 0, 20 },
+        { "RF purple", 34, 0, 64 }, { "RB yellow", 64, 40, 0 } };
 
     strip_init();
     show();                            /* all off */
@@ -75,9 +76,9 @@ void app_main(void)
         }
         memset(s_px, 0, sizeof s_px);
         printf("colours from the input end:");
-        for (int c = 0; c < 5; c++) {
+        for (int c = 0; c < 4; c++) {
             for (int i = 0; i < 5; i++) set_px(c * 5 + i, CUE[c].r, CUE[c].g, CUE[c].b);
-            printf(" %s", CUE[c].name);
+            printf(" %s,", CUE[c].name);
         }
         printf("\n");
         show();

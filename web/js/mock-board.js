@@ -2,7 +2,7 @@
  * mock-board.js - a pretend ESP32 for testing the page with no hardware.
  *
  * It speaks the real wire format (CRC frames, ids, acks, q, ts) and copies the
- * firmware's rules: the reel1 chart, slot timing, the 45/90/135 ms windows,
+ * firmware's rules: the Cooley's Reel chart, slot timing, the 45/90/135 ms windows,
  * streak pop-ups, sevens segments and the battle tie-break. Its clock starts at
  * a random number, like a board that booted a while ago, so the page's clock
  * mapping is tested too. Lines arrive 1-6 ms late, like USB.
@@ -15,28 +15,35 @@
   const DDR = (window.DDR = window.DDR || {});
 
   /* firmware/main/app.h */
-  const SLOT_US = 263150, ANCHOR_US = 121600, START_LEAD_MS = 700, START_COUNT = 13;
-  const SKIP_MS = (START_COUNT - 1) * 4 * SLOT_US / 1000;   /* music starts at count 13 */
+  /* firmware/main/app.h: 140 BPM, one slot = one beat, count 1 after the click bar.
+   * The music plays from the top: MP3 position 0 is START_LEAD_MS after start. */
+  const SLOT_US = 428571, ANCHOR_US = 1715000, START_LEAD_MS = 700;
   const WIN = [45, 90, 135], PTS = { P: 3, G: 2, O: 1 };
   const STREAK_GREAT = 4, STREAK_BAD = 3, SEVENS_BONUS = 20;
   const CUE_AHEAD_SLOTS = 16;
 
-  /* firmware/main/dance_reel1.c: counts 17-24 so far. AT(count, sub). */
+  /* firmware/main/dance_cooleys.c: the full dance, counts 9-40, 100 steps.
+   * [count, sub, pads] with sub 0-3 = "1 e & a". */
   const LB = 1, LF = 2, RF = 4, RB = 8;
   const AT = (count, sub) => (count - 1) * 4 + sub;
-  function reel1Chart(lastCount) {
-    const steps = [];
-    for (let c = 17; c <= lastCount; c++) {
-      const odd = (c - 17) % 2 === 0;
-      steps.push({ slot: AT(c, 0), pads: odd ? RF : LF });
-      steps.push({ slot: AT(c, 1), pads: odd ? LF : RF });
-      steps.push({ slot: AT(c, 2), pads: odd ? RB : LB });
-    }
-    return steps;
-  }
-  const SEGMENTS = [
-    { first: AT(25, 0), last: AT(26, 2) },
-    { first: AT(29, 0), last: AT(30, 2) },
+  const CHART = [
+    [9,0,RF], [9,1,LF], [9,2,RB], [10,0,LF], [10,1,RF], [10,2,LB], [11,0,RF], [11,1,LF],
+    [11,2,RB], [12,0,LF], [12,1,RF], [12,2,LB], [13,0,RF], [13,1,LF], [13,2,RB], [14,0,LF],
+    [14,1,RF], [14,2,LB], [15,0,RF], [15,1,LF], [15,2,RB], [16,0,LF], [16,1,RF], [16,2,LB],
+    [17,0,LB], [17,1,RF], [17,2,LB], [17,3,RF], [18,0,LB], [18,1,RF], [18,2,LB], [19,0,RF],
+    [19,1,LF], [19,2,RB], [20,0,LF], [20,1,RF], [20,2,LB], [21,0,RF], [21,1,LF], [21,2,RB],
+    [21,3,LF], [22,0,RB], [22,1,LF], [22,2,RB], [23,0,LF], [23,1,RF], [23,2,LB], [24,0,RF],
+    [24,1,LF], [24,2,RB], [25,0,LB], [25,1,RF], [25,2,LB], [26,0,RB], [26,1,LF], [26,2,RB],
+    [27,0,LF], [27,1,RF], [27,2,LB], [28,0,RF], [28,1,LF], [28,2,RB], [29,0,LF], [29,1,RF],
+    [29,2,LB], [29,3,RF], [30,0,LB], [30,1,RF], [30,2,LB], [31,0,RF], [31,1,LF], [31,2,RB],
+    [32,0,LF], [32,1,RF], [32,2,LB], [33,0,LB], [33,1,RF], [33,2,LB], [34,0,RB], [34,1,LF],
+    [34,2,RB], [35,0,LF], [35,1,RF], [35,2,LB], [36,0,RF], [36,1,LF], [36,2,RB], [37,0,LF],
+    [37,1,RF], [37,2,LB], [37,3,RF], [38,0,LB], [38,1,RF], [38,2,LB], [39,0,RF], [39,1,LF],
+    [39,2,RB], [40,0,LF], [40,1,RF], [40,2,LB],
+  ].map(([c, s, pads]) => ({ slot: AT(c, s), pads }));
+  const SEGMENTS = [                  /* the two sevens */
+    { first: AT(17, 0), last: AT(18, 2) },
+    { first: AT(21, 0), last: AT(22, 2) },
   ];
 
   function rate(dtMs) {
@@ -53,7 +60,7 @@
   }
 
   class MockBoard {
-    /* opts: { bot, longChart } */
+    /* opts: { bot } */
     constructor(opts) {
       this.opts = opts || {};
       this.onLine = () => {};
@@ -65,7 +72,7 @@
       this.peer = null;
       this.seenIds = new Set();
       this.timers = [];
-      this.chart = reel1Chart(this.opts.longChart ? 48 : 24);
+      this.chart = CHART;
       this.lastSlot = this.chart[this.chart.length - 1].slot;
       setInterval(() => this._stats(), 1000);
       this._emit({ t: 'boot', reset: 'poweron' });
@@ -107,7 +114,7 @@
       switch (c.cmd) {
         case 'hello': this._state(); return null;
         case 'start':
-          if (c.song && c.song !== 'reel1') return 'bad_song';
+          if (c.song && c.song !== 'cooleys') return 'bad_song';
           if (this.state === 'PLAYING') return 'busy';
           this.startRound();
           return null;
@@ -127,7 +134,7 @@
     }
 
     _state() {
-      this._emit({ t: 'state', s: this.state, song: 'reel1', off: this.offset, speed: 100, pl: this.players });
+      this._emit({ t: 'state', s: this.state, song: 'cooleys', off: this.offset, speed: 100, pl: this.players });
     }
 
     _stats() {
@@ -139,7 +146,7 @@
 
     startRound(t0) {
       const leader = t0 === undefined;
-      if (leader) t0 = this.now() + START_LEAD_MS - SKIP_MS;   /* T0 is in the past */
+      if (leader) t0 = this.now() + START_LEAD_MS;            /* the music plays from the top */
       this.battle = this.players === 2 && this.peer;
       if (leader && this.battle) this.peer.startRound(t0 + this.bootPerf - this.peer.bootPerf);   /* pstart: same moment, their clock */
       this.t0 = t0;
@@ -153,9 +160,10 @@
       this.theirScore = 0;
       this.mine = this.theirs = null;
       this._state();
-      this._emit({ t: 'go', t0: Math.floor(t0), slot_us: SLOT_US, anchor_us: ANCHOR_US, off: this.offset, speed: 100 });
-      /* like seq_start: join at the first slot that is still to come */
-      this.slot = Math.max(0, Math.ceil((this.now() - this.slotMs(0)) / (SLOT_US / 1000)));
+      this._emit({ t: 'go', t0: Math.floor(t0), slot_us: SLOT_US, anchor_us: ANCHOR_US, off: this.offset, speed: 100,
+                   first: this.chart[0].slot });
+      /* like seq_start: tick from the first slot still to come, negative during the click bar */
+      this.slot = Math.ceil((this.now() - this.slotMs(0)) / (SLOT_US / 1000));
       this.cueNext = 0;
       this.sweep = 0;
       this._tick();
@@ -175,7 +183,7 @@
       this._later(this.slotMs(slot), () => {
         if (this.state !== 'PLAYING') return;
         const tick = this.slotMs(slot);
-        if (slot % 4 === 0) this._emit({ t: 'beat', n: slot / 4 + 1 }, tick);
+        if (slot >= 0) this._emit({ t: 'beat', n: Math.floor(slot / 4) + 1, b: slot % 4 }, tick);   /* every beat */
         while (this.cueNext < this.chart.length && this.chart[this.cueNext].slot <= slot + CUE_AHEAD_SLOTS) {
           const st = this.chart[this.cueNext++];
           this._emit({ t: 'cue', m: st.pads, due: Math.floor(this.slotMs(st.slot)) }, tick);

@@ -75,7 +75,8 @@ static void begin_dance(int64_t t0_us, uint8_t speed_pct)
     seq_start(&g_dance, t0_us, slot_us, s_offset_ms);
     event_t e = { .type = EV_GO, .t_ms = now_ms(),
                   .go = { .t0_ms = (int32_t)(t0_us / 1000), .slot_us = slot_us,
-                          .speed_pct = speed_pct, .offset_ms = s_offset_ms } };
+                          .speed_pct = speed_pct, .offset_ms = s_offset_ms,
+                          .first = g_dance.n_steps ? g_dance.chart[0].slot : 0 } };
     post_event(&e);
 }
 
@@ -155,12 +156,11 @@ static const char *start_round(int32_t dance)
     if (dance != 0) return "bad_song";            /* v1 has one dance */
     reset_battle();
 
-    /* The music starts START_LEAD_MS from now (L8: a deadline we chose), at
-     * START_COUNT, not at the top of the MP3: a 16-count intro was too long a wait.
-     * T0 = MP3 position 0 is therefore in the past; the sequencer joins at the
-     * next slot. The first step (count 17) is 5 s away: plenty of slack. */
-    int64_t t0 = esp_timer_get_time() + START_LEAD_MS * 1000LL
-               - count_skip_us(START_COUNT, slot_us_at(SLOT_US, s_speed_pct));
+    /* The music starts from the top START_LEAD_MS from now (L8: a deadline we
+     * chose). The MP3 opens with the click bar the dancer counts in on, so
+     * nothing is skipped: T0 = MP3 position 0 is START_LEAD_MS ahead, and the
+     * first step (count 1) is 0.7 + 1.715 = 2.4 s away. */
+    int64_t t0 = esp_timer_get_time() + START_LEAD_MS * 1000LL;
     if (s_players == 2 && peer_is_up()) {
         /* We lead this round: the other board uses the same T0. */
         s_start_id = next_peer_id();
