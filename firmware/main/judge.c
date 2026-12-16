@@ -201,8 +201,6 @@ static void on_end(bool stopped)
     /* The game task decides the battle, so it gets our result as a message (L10). */
     cmd_t c = { .type = CMD_RESULT, .res = e.end };
     if (xQueueSend(g_cmd_q, &c, 0) != pdTRUE) g_drops_rt++;
-    /* Leaderboard: whole dances only, so scores compare fairly. */
-    if (!stopped) cloud_push_result(s_score, acc);   /* ring buffer, never blocks */
 }
 
 void judge_take_latency(uint32_t *avg_us, uint32_t *max_us, uint32_t *n)
