@@ -343,8 +343,16 @@
     const hw = side >= 0 ? highways[side] : null;
 
     switch (m.t) {
+      case 'boot':                        /* the board has just (re)started */
+        links[i].bootReason = m.reset;
+        if (roundRunning(i)) roundLost(i, m.reset);
+        break;
+
       case 'state':
         links[i].boardState = m;
+        /* IDLE mid-dance with no result: the board restarted (stop goes to
+         * RESULTS, never IDLE). Catches it even if the boot line was lost. */
+        if (m.s === 'IDLE' && roundRunning(i)) roundLost(i, links[i].bootReason);
         if (i === 0 && document.activeElement !== $('off')) { $('off').value = m.off; $('off-val').textContent = m.off + ' ms'; }
         break;
 
@@ -355,6 +363,7 @@
         hw.link = links[i];
         hw.onGo(m);                       /* times the count-in bar from t0 */
         ends[i] = null;
+        lost[i] = false;
         if (i === 0) {
           battle = null;
           const at = links[0].devToPerf(m.t0);
@@ -399,6 +408,36 @@
       case 'stats': links[i].lastStats = m; break;
       case 'peer':  links[i].lastPeer = m; break;
       case 'fault': toast(`${links[i].name}: pad fault on square ${m.z} (${m.code})`); break;
+    }
+  }
+
+  /* ---------------- when a round ends unexpectedly ----------------
+   * The rule: show real results whenever a board has them, never make one up,
+   * and say clearly when there isn't one.
+   *  - Stop pressed:          the board sends results so far ("why":"stop").
+   *  - Cable pulled:          the board keeps judging; on reconnect we send
+   *                           hello and it sends the result again (game.c).
+   *  - Board restarted:       the round was in its memory and is gone: below.
+   *  - Other board lost:      it plays on solo; the battle is "no contest". */
+  const lost = [false, false];
+  const RESET_WORDS = { TASK_WDT: 'watchdog', INT_WDT: 'watchdog', WDT: 'watchdog', PANIC: 'crash',
+                        BROWNOUT: 'power dip', POWERON: 'power cut', SW: 'software reset' };
+
+  /* Is board i dancing a round that hasn't ended yet? */
+  function roundRunning(i) {
+    return screen === 'play' && sideOf(i) >= 0 && !ends[i] && !lost[i];
+  }
+
+  function roundLost(i, reason) {
+    lost[i] = true;
+    const why = RESET_WORDS[reason] || 'reset';
+    if (i === 0) {                         /* the board the music follows: the round is over */
+      clearTimeout(resultsTimer);
+      audio.stop(300);
+      toast(`${links[0].name} restarted (${why}): that round was lost. Start again when you're ready.`);
+      go('song');
+    } else {                               /* player 2's board: player 1 dances on */
+      toast(`${links[1].name} restarted (${why}): Player 2's round was lost.`);
     }
   }
 

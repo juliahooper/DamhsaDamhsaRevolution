@@ -25,6 +25,7 @@
  * works too. With no laptop there is no MP3 or screen: the speaker clicks the beat
  * and the steps slide along the strip.
  */
+#include <string.h>
 #include "app.h"
 #include "sequencer.h"
 #include "dance.h"
@@ -42,6 +43,14 @@ static uint8_t  s_speed_pct = SPEED_PCT_DEFAULT;   /* v1: always 100 (v2: Easy m
 static bool     s_host_seen;      /* the web page has talked to us: it plays the music */
 static uint16_t s_last_id;        /* duplicate detection for retried commands */
 static const char *s_last_err;    /* ... and the answer we gave it (NULL = ok)       */
+
+/* The last round's result and battle verdict, kept until the next start. If
+ * the USB cable was out when they were sent, the page asks again with hello
+ * on reconnect and gets them again (we kept judging while it was away). */
+static event_t  s_last_end;       /* EV_END                                          */
+static bool     s_have_end;
+static event_t  s_last_verdict;   /* EV_BATTLE: win / lose / draw / none              */
+static bool     s_have_verdict;
 
 /* ---- Two-player state: only this task touches it, so no locks (L10) ---- */
 static uint8_t  s_players = 2;    /* 2 = battle whenever the other board is connected */
@@ -78,6 +87,7 @@ static void begin_dance(int64_t t0_us, uint8_t speed_pct, bool no_laptop)
 {
     uint32_t slot_us = slot_us_at(SLOT_US, speed_pct);
     int16_t offset_ms = no_laptop ? 0 : s_offset_ms;
+    s_have_end = s_have_verdict = false;          /* a new round: forget the old result */
     seq_start(&g_dance, t0_us, slot_us, offset_ms, no_laptop);
     event_t e = { .type = EV_GO, .t_ms = now_ms(),
                   .go = { .t0_ms = (int32_t)(t0_us / 1000), .slot_us = slot_us,
@@ -124,6 +134,10 @@ static void post_battle(const char *res)
                               .them = s_have_theirs ? s_theirs.score : s_their_score,
                               .res  = res } };
     post_event(&e);
+    if (strcmp(res, "live") != 0) {               /* the verdict: keep it for a reconnect */
+        s_last_verdict = e;
+        s_have_verdict = true;
+    }
 }
 
 static void reset_battle(void)
@@ -211,6 +225,12 @@ static const char *handle(const cmd_t *c)
     switch (c->type) {
     case CMD_HELLO:                               /* (re)connect: full snapshot */
         send_state();
+        /* Cable pulled mid-dance: we finished without the page. Send the
+         * result (and battle verdict) again so it can show the results. */
+        if (s_state == ST_RESULTS) {
+            if (s_have_end)     { s_last_end.t_ms = now_ms();     post_event(&s_last_end); }
+            if (s_have_verdict) { s_last_verdict.t_ms = now_ms(); post_event(&s_last_verdict); }
+        }
         return NULL;
 
     case CMD_START:
@@ -248,6 +268,8 @@ static const char *handle(const cmd_t *c)
     case CMD_RESULT:                              /* from our judge, at the end */
         s_mine = c->res;
         s_have_mine = true;
+        s_last_end = (event_t){ .type = EV_END, .t_ms = now_ms(), .end = c->res };
+        s_have_end = true;
         if (s_battle == B_ON) {
             peer_msg_t m = { .type = PM_END, .id = next_peer_id(), .res = s_mine };
             post_peer(&m);

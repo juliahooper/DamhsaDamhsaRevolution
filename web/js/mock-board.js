@@ -116,7 +116,10 @@
 
     _handle(c) {
       switch (c.cmd) {
-        case 'hello': this._state(); return null;
+        case 'hello':                                   /* like game.c: resend the result on reconnect */
+          this._state();
+          if (this.state === 'RESULTS' && this.lastEnd) this._emit(Object.assign({ t: 'end' }, this.lastEnd));
+          return null;
         case 'start':
           if (c.song && c.song !== 'cooleys') return 'bad_song';
           if (this.state === 'PLAYING') return 'busy';
@@ -284,6 +287,7 @@
       const pts = this.tot.p * 3 + this.tot.g * 2 + this.tot.o;
       const res = { score: this.score, p: this.tot.p, g: this.tot.g, o: this.tot.o, m: this.tot.m,
                     acc: due ? Math.floor((100 * pts) / (3 * due)) : 0, why: stopped ? 'stop' : 'done' };
+      this.lastEnd = res;
       this._emit(Object.assign({ t: 'end' }, res));
       this._state();
       if (stopped) {
