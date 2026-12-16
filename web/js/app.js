@@ -1,5 +1,5 @@
 /*
- * app.js - screens and glue: Connect -> 1P/2P -> Song -> Play (count-in, then
+ * app.js - screens and glue: Connect -> 1P/2P -> Song -> How to Play -> Play (count-in, then
  * the dance) -> Results. The board decides everything that is timing or
  * scoring; the page shows it and plays the MP3 so position 0 lands on the
  * board's t0 (DANCE_SPEC section 7).
@@ -310,7 +310,7 @@
 
   function show(name) {
     screen = name;
-    ['connect', 'mode', 'song', 'results'].forEach((s) => ($('s-' + s).hidden = s !== name));
+    ['connect', 'mode', 'song', 'howto', 'results'].forEach((s) => ($('s-' + s).hidden = s !== name));
     const stage = name === 'play' || name === 'results';
     body.classList.toggle('stage', stage);
     body.classList.toggle('menu', !stage);
@@ -700,8 +700,10 @@
   $('b-1p').onclick = () => { players = 1; sendAll('mode', { players: 1 }); go('song'); };
   $('b-2p').onclick = () => { players = 2; demoBoard2(true); sendAll('mode', { players: 2 }); go('song'); };
   $('b-back').onclick = () => go('mode');
-  $('b-hub').onclick = () => $('b-start').click();   /* the player's centre button plays */
-  $('b-start').onclick = async () => {
+  $('b-hub').onclick = () => $('b-start').click();   /* the player's centre button = Next */
+  $('b-start').onclick = () => go('howto');          /* pick a dance -> how to play -> start */
+  $('b-howto-back').onclick = () => go('song');
+  $('b-dance').onclick = async () => {
     audio.unlock();
     if (mocks[0]) mocks[0].opts.bot = $('bot').checked;
     const r = await links[0].send('start', { song: 'cooleys' }).catch(() => null);
@@ -780,7 +782,7 @@ peer wire up ${l.lastPeer.up} · good ${l.lastPeer.good} · bad ${l.lastPeer.bad
       if (q.has('bot')) { $('bot').checked = true; mocks[0].opts.bot = true; }
       show(q.get('screen') || 'mode');
       if (q.get('screen') === 'results') { players = q.get('players') === '2' ? 2 : 1; fakeResults(); }
-      if (q.get('screen') === 'play') setTimeout(() => $('b-start').click(), 300);
+      if (q.get('screen') === 'play') setTimeout(() => $('b-dance').click(), 300);
     } else {
       show('connect');
     }

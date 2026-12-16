@@ -107,15 +107,38 @@
         <span class="w-lbl w-left" aria-hidden="true">&#9664;&#9664;</span>
         <span class="w-lbl w-right" aria-hidden="true">&#9654;&#9654;</span>
         <span class="w-lbl w-bottom" aria-hidden="true">&#9654;&#10074;&#10074;</span>
-        <button class="hub" id="b-hub" aria-label="Start the dance"><i></i></button>
+        <button class="hub" id="b-hub" aria-label="Next: how to play"><i></i></button>
       </div>
     </div>
     <label class="check" id="bot-row" hidden><input type="checkbox" id="bot"> Let the bot dance for me</label>
     <div class="row">
-      <button class="btn" id="b-start">Start</button>
+      <button class="btn" id="b-start">Next</button>
       <button class="btn ghost" id="b-back">Back</button>
     </div>
     <p class="note">Or press the start button on the board. The music counts you in, "5, 6, 7, 8", and the first step lands straight after.</p>
+  </div>
+</section>
+
+<!-- How to play: after the dance is picked, before it starts -->
+<section class="screen" id="s-howto" hidden>
+  <div class="left centre">
+    <h1 class="title">How to Play</h1>
+    <!-- One tile per rule, numbered on a shamrock in the pad colours. Rule 1
+         first: standing on a square for 4.5 s shows "PAD STUCK. Lift off!" -->
+    <ol class="rules">
+      <li><span class="n">1</span><span class="t">Start <b>off the board</b>, at the back.</span></li>
+      <li><span class="n">2</span><span class="t">The <b>easy Reel</b> will start playing.</span></li>
+      <li><span class="n">3</span><span class="t">The <b>coloured shamrocks</b> correspond to pads on the board.</span></li>
+      <li><span class="n">4</span><span class="t">Step on the pad when the shamrock <b>passes the line</b>.</span></li>
+      <li><span class="n">5</span><span class="t"><b>Hit on the beat!</b></span></li>
+      <li><span class="n">6</span><span class="t"><b>Extra points</b> for many hits in a row.</span></li>
+      <li><span class="n">7</span><span class="t"><b>Missed steps</b> score nothing.</span></li>
+      <li><span class="n">8</span><span class="t">Play <b>disconnected mode</b> by unplugging from the laptop.</span></li>
+    </ol>
+    <div class="row">
+      <button class="btn" id="b-dance">Start</button>
+      <button class="btn ghost" id="b-howto-back">Back</button>
+    </div>
   </div>
 </section>
 
