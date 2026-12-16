@@ -221,6 +221,8 @@ static const char *handle(const cmd_t *c)
         return NULL;
 
     case CMD_SONG_DONE:
+        /* Stop pressed just before the end: we are already in RESULTS. */
+        if (s_state != ST_PLAYING) return NULL;
         seq_stop();
         go(ST_RESULTS);
         return NULL;
