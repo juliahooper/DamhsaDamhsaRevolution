@@ -32,8 +32,10 @@ static volatile bool s_stress;
 
 void monitor_set_stress(bool on) { s_stress = on; }
 
+/* Stress-test load: does nothing until "stress" is on, then ~90% busy. */
 static void burner_task(void *arg)
 {
+    (void)arg;
     for (;;) {
         if (!s_stress) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
         esp_rom_delay_us(9000);                 /* busy-wait 9 ms ...           */
@@ -41,11 +43,15 @@ static void burner_task(void *arg)
     }
 }
 
+/* One burner per core, so both the RT core and the comms core are loaded. */
 void monitor_start_burners(void)
 {
-    xTaskCreatePinnedToCore(burner_task, "burn0", 2048, NULL, PRIO_BURNER, NULL, 0);
-    xTaskCreatePinnedToCore(burner_task, "burn1", 2048, NULL, PRIO_BURNER, NULL, 1);
+    BaseType_t created0 = xTaskCreatePinnedToCore(burner_task, "burn0", 2048, NULL, PRIO_BURNER, NULL, 0);
+    BaseType_t created1 = xTaskCreatePinnedToCore(burner_task, "burn1", 2048, NULL, PRIO_BURNER, NULL, 1);
+    configASSERT(created0 == pdPASS && created1 == pdPASS);
 }
+
+/* Send a pre-built JSON object to the host (host_tx adds "q" and "ts"). */
 
 static void post_raw(const char *json)
 {
@@ -54,15 +60,16 @@ static void post_raw(const char *json)
     post_event(&e);
 }
 
+/* Once at boot: why did we last reset? A TASK_WDT here means a task hung. */
 static void report_reset_reason(void)
 {
     static const char *names[] = { [ESP_RST_POWERON] = "POWERON", [ESP_RST_SW] = "SW",
         [ESP_RST_PANIC] = "PANIC", [ESP_RST_INT_WDT] = "INT_WDT", [ESP_RST_TASK_WDT] = "TASK_WDT",
         [ESP_RST_WDT] = "WDT", [ESP_RST_BROWNOUT] = "BROWNOUT" };
-    esp_reset_reason_t r = esp_reset_reason();
-    const char *n = (r < sizeof names / sizeof names[0] && names[r]) ? names[r] : "OTHER";
+    esp_reset_reason_t reason = esp_reset_reason();
+    const char *reason_name = (reason < sizeof names / sizeof names[0] && names[reason]) ? names[reason] : "OTHER";
     char buf[64];
-    snprintf(buf, sizeof buf, "{\"t\":\"boot\",\"reset\":\"%s\"}", n);
+    snprintf(buf, sizeof buf, "{\"t\":\"boot\",\"reset\":\"%s\"}", reason_name);
     post_raw(buf);
 }
 
@@ -98,59 +105,62 @@ static void report_cpu(void)
     post_raw(buf);
 }
 
+/* Monitor task (prio 3, core 0): lowest priority, so it only runs when the
+ * real work is done. If it starves, the watchdog is not fed: that is the point. */
 void monitor_task(void *arg)
 {
+    (void)arg;
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));       /* only the monitor feeds the dog */
     report_reset_reason();
     int64_t held_since[N_ZONES] = { 0 };          /* 0 = not pressed at the last look */
     bool    reported[N_ZONES]   = { false };      /* one fault per hold, not one per poll */
-    int     polls = 0;
-    TaskHandle_t seq = xTaskGetHandle("seq"), judge = xTaskGetHandle("judge");
+    int     polls_this_second = 0;
+    TaskHandle_t seq_handle = xTaskGetHandle("seq"), judge_handle = xTaskGetHandle("judge");
 
-    TickType_t last = xTaskGetTickCount();
+    TickType_t last_wake = xTaskGetTickCount();
     for (;;) {
-        vTaskDelayUntil(&last, pdMS_TO_TICKS(STUCK_POLL_MS));   /* exactly 4 Hz, no drift */
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(STUCK_POLL_MS));   /* exactly 4 Hz, no drift */
 
         /* Stuck pad, on every wake-up so 4.5 s is timed to within one poll
          * (the fault comes 4.5 - 4.75 s after the foot lands). Lifting off
          * resets the timer and re-arms the fault. Judging is not affected:
          * a held pad makes no new presses anyway (pads.c). */
-        int64_t now = esp_timer_get_time();
+        int64_t now_us = esp_timer_get_time();
         for (int z = 0; z < N_ZONES; z++) {
             if (!pads_is_pressed(z)) { held_since[z] = 0; reported[z] = false; continue; }
             if (held_since[z] == 0) {
-                held_since[z] = now;                          /* first seen down */
-            } else if (!reported[z] && now - held_since[z] >= PAD_STUCK_MS * 1000LL) {
+                held_since[z] = now_us;                       /* first seen down */
+            } else if (!reported[z] && now_us - held_since[z] >= PAD_STUCK_MS * 1000LL) {
                 reported[z] = true;
-                event_t e = { .type = EV_FAULT, .t_ms = now / 1000, .fault = { "PAD_STUCK", z } };
+                event_t e = { .type = EV_FAULT, .t_ms = now_us / 1000, .fault = { "PAD_STUCK", z } };
                 post_event(&e);
             }
         }
 
-        if (++polls < 1000 / STUCK_POLL_MS) continue;   /* the rest runs once a second */
-        polls = 0;
+        if (++polls_this_second < 1000 / STUCK_POLL_MS) continue;   /* the rest runs once a second */
+        polls_this_second = 0;
 
         /* 1. Supervisor: did every task check in this second? Read + clear. */
-        EventBits_t b = xEventGroupClearBits(g_alive, ALIVE_ALL);
-        if ((b & ALIVE_ALL) == ALIVE_ALL) {
+        EventBits_t checked_in = xEventGroupClearBits(g_alive, ALIVE_ALL);   /* returns bits BEFORE clearing */
+        if ((checked_in & ALIVE_ALL) == ALIVE_ALL) {
             esp_task_wdt_reset();
             gpio_set_level(PIN_HEARTBEAT, !gpio_get_level(PIN_HEARTBEAT));  /* alive blink */
         } else {
-            event_t e = { .type = EV_FAULT, .fault = { "TASK_LATE", 0 } };
+            event_t e = { .type = EV_FAULT, .t_ms = now_us / 1000, .fault = { "TASK_LATE", 0 } };
             post_event(&e);
         }
 
         /* 2. Statistics. */
-        uint32_t avg, max, n;
-        judge_take_latency(&avg, &max, &n);
+        uint32_t lat_avg_us, lat_max_us, n_hits;
+        judge_take_latency(&lat_avg_us, &lat_max_us, &n_hits);
         char buf[160];
         snprintf(buf, sizeof buf,
                  "{\"t\":\"stats\",\"lat\":[%lu,%lu,%lu],\"drop\":[%lu,%lu],\"rx\":[%lu,%lu],"
                  "\"hwm\":[%u,%u],\"heap\":%lu,\"stress\":%d}",
-                 (unsigned long)avg, (unsigned long)max, (unsigned long)n,
+                 (unsigned long)lat_avg_us, (unsigned long)lat_max_us, (unsigned long)n_hits,
                  (unsigned long)g_drops_rt, (unsigned long)g_drops_hit,
                  (unsigned long)g_rx_good, (unsigned long)g_rx_bad,
-                 uxTaskGetStackHighWaterMark(seq), uxTaskGetStackHighWaterMark(judge),
+                 uxTaskGetStackHighWaterMark(seq_handle), uxTaskGetStackHighWaterMark(judge_handle),
                  (unsigned long)esp_get_free_heap_size(), s_stress);
         post_raw(buf);
         report_cpu();
