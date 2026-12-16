@@ -16,8 +16,9 @@
 
   /* firmware/main/app.h */
   /* firmware/main/app.h: 140 BPM, one slot = one beat, count 1 after the click bar.
-   * The music plays from the top: MP3 position 0 is START_LEAD_MS after start. */
+   * The music starts PLAY_FROM_US into the MP3 (count 5), START_LEAD_MS after start. */
   const SLOT_US = 428571, ANCHOR_US = 1715000, START_LEAD_MS = 700;
+  const PLAY_FROM_US = ANCHOR_US + 4 * 4 * SLOT_US;     /* app.h: the music starts at count 5 */
   const WIN = [45, 90, 135], PTS = { P: 3, G: 2, O: 1 };
   const STREAK_GREAT = 4, STREAK_BAD = 3, SEVENS_BONUS = 20;
   const CUE_AHEAD_SLOTS = 16;
@@ -153,7 +154,7 @@
 
     startRound(t0) {
       const leader = t0 === undefined;
-      if (leader) t0 = this.now() + START_LEAD_MS;            /* the music plays from the top */
+      if (leader) t0 = this.now() + START_LEAD_MS - PLAY_FROM_US / 1000;   /* music starts at count 5 */
       this.battle = this.players === 2 && this.peer;
       if (leader && this.battle) this.peer.startRound(t0 + this.bootPerf - this.peer.bootPerf);   /* pstart: same moment, their clock */
       this.t0 = t0;
@@ -167,7 +168,7 @@
       this.theirScore = 0;
       this.mine = this.theirs = null;
       this._state();
-      this._emit({ t: 'go', t0: Math.floor(t0), slot_us: SLOT_US, anchor_us: ANCHOR_US, off: this.offset, speed: 100,
+      this._emit({ t: 'go', t0: Math.floor(t0), from: PLAY_FROM_US, slot_us: SLOT_US, anchor_us: ANCHOR_US, off: this.offset, speed: 100,
                    first: this.chart[0].slot });
       /* like seq_start: tick from the first slot still to come, negative during the click bar */
       this.slot = Math.ceil((this.now() - this.slotMs(0)) / (SLOT_US / 1000));

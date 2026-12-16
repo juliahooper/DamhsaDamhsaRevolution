@@ -53,10 +53,10 @@ void seq_start(const dance_t *d, int64_t t0_us, uint32_t slot_us, int16_t offset
     s_judge_told_end = false;
 
     /* First tick = the first slot still to come, so tick k is always slot k.
-     * Slot 0 is count 1; slots before it are negative (the click bar at the top
-     * of the MP3 is slots -4..-1). Starting there lets the cues for the first
-     * steps reach the screen before count 1. A late start (the other board)
-     * joins part-way through instead. */
+     * Slot 0 is count 1. The music starts part-way in (PLAY_FROM_US = count 5,
+     * slot 16), so slot 0 is already in the past and the first tick is slot 15,
+     * just before the music. The first step (slot 32) is 16 slots on, so its
+     * cue still reaches the screen 4 counts early. */
     int64_t now = esp_timer_get_time();
     int64_t ahead = (t0_us + ANCHOR_US) - now;           /* time until slot 0 */
     int32_t k0 = ahead >= 0 ? -(int32_t)(ahead / slot_us)                 /* floor towards slot 0 */

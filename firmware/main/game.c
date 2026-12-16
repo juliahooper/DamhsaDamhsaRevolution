@@ -176,11 +176,12 @@ static const char *start_round(int32_t dance)
     if (dance != 0) return "bad_song";            /* v1 has one dance */
     reset_battle();
 
-    /* The music starts from the top START_LEAD_MS from now (L8: a deadline we
-     * chose). The MP3 opens with the click bar the dancer counts in on, so
-     * nothing is skipped: T0 = MP3 position 0 is START_LEAD_MS ahead, and the
-     * first step (count 9) is 16.1 s away. */
-    int64_t t0 = esp_timer_get_time() + START_LEAD_MS * 1000LL;
+    /* The music starts playing START_LEAD_MS from now (L8: a deadline we
+     * chose), from PLAY_FROM_US into the MP3 (count 5). So T0, the moment MP3
+     * position 0 WOULD have played, is in the past: that's fine, every step
+     * time is still T0 + its place in the MP3. First step: 7.6 s from now.
+     * No laptop: the speaker clicks from the same point, so the wait is as short. */
+    int64_t t0 = esp_timer_get_time() + START_LEAD_MS * 1000LL - PLAY_FROM_US;
     if (s_players == 2 && peer_is_up()) {
         /* We lead this round: the other board uses the same T0. */
         s_start_id = next_peer_id();

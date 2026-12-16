@@ -162,7 +162,8 @@ static void test_host_additions(void)
                                                        .speed_pct = 100, .offset_ms = 50, .first = 0 } };
     CHECK(proto_encode_event(&e, 4, out, sizeof out) > 0 && strstr(out, "\"t0\":2000") &&
           strstr(out, "\"slot_us\":428571") && strstr(out, "\"anchor_us\":1715000") &&
-          strstr(out, "\"first\":0"));
+          strstr(out, "\"first\":0") && strstr(out, "\"from\":8572136"));   /* music starts at count 5 */
+    CHECK(strlen(out) < PROTO_LINE_MAX);                     /* the page drops longer lines */
     printf("   %s", out);
     e = (event_t){ .type = EV_BEAT, .t_ms = 3715, .beat = { .n = 1, .b = 2 } };   /* count 1, "&" */
     CHECK(proto_encode_event(&e, 4, out, sizeof out) > 0 && strstr(out, "\"n\":1,\"b\":2"));

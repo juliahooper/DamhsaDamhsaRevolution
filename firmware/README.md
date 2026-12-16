@@ -35,14 +35,19 @@ before the dance: the first step is on count 9 (15.43 s) and the last on count 4
 steps in all. The two sevens are counts 17-18 and 21-22. The page shows "5, 6, 7, 8" on the
 4 beats of the count before the first step (count 8).
 
+**Shorter intro.** The game doesn't play the click bar or the first 4 bars: the music starts
+at count 5 (`PLAY_FROM_US`, 8.572 s into the MP3), so the dancer hears 4 bars of the band
+and the first step comes 7.6 s after start. The steps don't move, so they stay in phrase.
+
 A step at slot `s = (count - 1) * 4 + sub` (sub 0..3 = "1", "e", "&", "a") is due at
 `T0 + ANCHOR_US + s * SLOT_US + offset`, where T0 is the board's time for MP3 position 0.
-- `start` -> the board picks T0 = now + `START_LEAD_MS` (0.7 s) and sends
-  `{"t":"go","t0":...,"slot_us":...,"anchor_us":...,"off":...,"speed":...,"first":...}`.
-  The page plays the MP3 from the top so position 0 plays at device time `t0` (or seeks if late).
+- `start` -> the music will start in `START_LEAD_MS` (0.7 s), from `PLAY_FROM_US`, so the board
+  picks T0 = now + 0.7 s - `PLAY_FROM_US` (in the past) and sends
+  `{"t":"go","t0":...,"from":...,"slot_us":...,"anchor_us":...,"off":...,"speed":...,"first":...}`.
+  The page plays the MP3 from `from` µs at device time `t0 + from` (or joins part-way if late).
   `first` is the slot of the first step; the page times the count-in bar before it from `t0`.
-- The board's slot clock starts on the first slot still to come, so it already ticks
-  through the click bar (slots -4..-1) and every step's cue reaches the screen in time.
+- The board's slot clock starts on the first slot still to come (slot 15, just before the
+  music), so every step's cue reaches the screen in time.
 - `beat` events go out on every slot from count 1: `{"t":"beat","n":count,"b":0..3}`.
   The page pulses on each one and accents `b = 0`, the "1" of each count.
 - The dance ends 1 count after the last step.

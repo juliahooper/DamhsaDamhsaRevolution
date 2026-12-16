@@ -69,11 +69,13 @@
 #define ANCHOR_US         1715000   /* count 1 = band's first downbeat, after the click bar */
 #define OFFSET_MS_DEFAULT      50   /* hearing delay; also settable from the web UI */
 #define SPEED_PCT_DEFAULT     100   /* v1: one level at 100 %. v2: Easy mode        */
-#define START_LEAD_MS         700   /* start -> MP3 position 0: time for the page
-                                       (and the other board) to hear about it. The
-                                       music plays from the top, so count 1 is
-                                       0.7 + 1.715 = 2.4 s after start; the first
-                                       step (count 9) is 16.1 s after start         */
+#define START_LEAD_MS         700   /* start -> music starts playing: time for the
+                                       page (and the other board) to hear about it */
+/* Where in the MP3 the music starts: the "1" of count 5. The band's intro is
+ * 8 bars (counts 1-8); skipping the click bar and the first 4 bars halves the
+ * wait. The steps don't move: they stay on the same notes, in phrase with the
+ * tune. Count 5 plays 0.7 s after start, the first step (count 9) 7.6 s after. */
+#define PLAY_FROM_US  (ANCHOR_US + 4LL * 4 * SLOT_US)   /* 8 572 136 us into the MP3 */
 
 /* ===== Scoring (DANCE_SPEC 4, 5) ===== */
 #define WIN_PERFECT_MS         45
@@ -142,7 +144,8 @@ typedef struct {
     bool     ok;          /* ACK: false = refused (busy, solo)                         */
     uint8_t  speed_pct;   /* START                                                     */
     bool     no_laptop;   /* START: no music, both boards click and slide the lights   */
-    int32_t  in_us;       /* START on the wire: MP3 position 0 is this long after sending */
+    int32_t  in_us;       /* START on the wire: the music starts playing (at PLAY_FROM_US)
+                             this long after sending                                    */
     int64_t  t0_us;       /* START, sender only: local time of MP3 position 0          */
     uint32_t score;       /* SCORE                                                     */
     round_result_t res;   /* END                                                       */
