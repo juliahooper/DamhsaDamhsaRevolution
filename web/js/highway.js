@@ -159,6 +159,14 @@
       return best >= 0 ? this.notes.splice(best, 1)[0] : null;
     }
 
+    /* A miss is always the oldest note on its lane: the board judges in order. The
+     * nearest one could be a note that hasn't reached the line yet. */
+    _takeOldest(z) {
+      let best = -1;
+      this.notes.forEach((n, i) => { if (n.z === z && (best < 0 || n.due < this.notes[best].due)) best = i; });
+      if (best >= 0) this.notes.splice(best, 1);
+    }
+
     onHit(msg, now) {
       if (typeof msg.score === 'number' && msg.score !== this.score) { this.score = msg.score; this.scoreAt = now; }
       if (msg.j === 'S') return;                       /* stray: engineer panel only */
@@ -182,8 +190,7 @@
     }
 
     onMiss(msg, now) {
-      const nowDev = this.link ? this.link.perfToDev(now) : 0;
-      this._take(msg.z, nowDev);
+      this._takeOldest(msg.z);
       if (this.combo > 0) this.comboAt = now;
       this.combo = 0;
       this.missAt[msg.z] = now;

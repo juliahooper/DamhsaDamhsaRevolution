@@ -19,8 +19,13 @@
 #define PAD_PINS       { 25, 26, 27, 13 }          /* [D2 D3 D4 D7] foil pads, pull-up */
 #define PIN_STRIP      16                          /* [DI]   WS2812B cue strip, data via 220R */
 #define STRIP_LEDS     60                          /* longest piece we use. A shorter strip is fine */
-#define STRIP_LIT_EVERY 3                          /* light every 3rd LED: keeps USB power low */
-#define PIN_BUZZER     14                          /* [BCLK] passive buzzer, LEDC PWM */
+#define STRIP_LIT_EVERY 3                          /* whole-strip colours: every 3rd LED, keeps USB power low */
+#define STRIP_BEAT_LEDS 15                         /* no laptop: steps slide this many LEDs per beat: 4 beats show */
+#define STRIP_NOTE_LEDS 4                          /* length of one step on the strip */
+#define STRIP_LINE_LEDS 6                          /* the landing spot, at the wired end */
+#define STRIP_FRAME_MS  20                         /* redraw while dancing: 50 times a second */
+#define STRIP_FLASH_MS  120                        /* how long a landing step flashes */
+#define PIN_BUZZER     14                          /* [BCLK] speaker module, LEDC PWM */
 #define PIN_BUTTON     21                          /* [SDA]  kit push button = start/stop */
 #define PIN_HEARTBEAT  2                           /* [D9] on-board LED */
 #define PIN_PROBE_ISR  18                          /* [SCK]  scope: high while pad ISR runs */
@@ -118,7 +123,7 @@ typedef struct {
     uint16_t   id;        /* sender's id, echoed in the ack; 0 = local, no ack */
     bool       from_peer; /* came over the board link: the ack goes back there */
     union {                                               /* extra data, by type */
-        struct { uint8_t speed_pct; int64_t t0_us; } start;     /* CMD_PEER_START */
+        struct { uint8_t speed_pct; bool no_laptop; int64_t t0_us; } start;   /* CMD_PEER_START */
         struct { uint16_t id; bool ok; } ack;                   /* CMD_PEER_ACK   */
         uint32_t       score;                                   /* CMD_PEER_SCORE */
         round_result_t res;                       /* CMD_RESULT, CMD_PEER_END */
@@ -132,6 +137,7 @@ typedef struct {
     uint16_t id;          /* START/END/STOP: non-zero, must be acked. ACK: the id acked */
     bool     ok;          /* ACK: false = refused (busy, solo)                         */
     uint8_t  speed_pct;   /* START                                                     */
+    bool     no_laptop;   /* START: no music, both boards click and slide the lights   */
     int32_t  in_us;       /* START on the wire: MP3 position 0 is this long after sending */
     int64_t  t0_us;       /* START, sender only: local time of MP3 position 0          */
     uint32_t score;       /* SCORE                                                     */

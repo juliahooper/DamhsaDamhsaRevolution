@@ -134,8 +134,8 @@ size_t proto_encode_peer(const peer_msg_t *m, char *out, size_t cap)
         n = snprintf(out, cap, "{\"t\":\"pack\",\"id\":%u,\"ok\":%d}", m->id, m->ok);
         break;
     case PM_START:
-        n = snprintf(out, cap, "{\"t\":\"pstart\",\"id\":%u,\"speed\":%u,\"in\":%ld}",
-                     m->id, m->speed_pct, (long)m->in_us);
+        n = snprintf(out, cap, "{\"t\":\"pstart\",\"id\":%u,\"speed\":%u,\"nolap\":%d,\"in\":%ld}",
+                     m->id, m->speed_pct, m->no_laptop, (long)m->in_us);
         break;
     case PM_SCORE:
         n = snprintf(out, cap, "{\"t\":\"pscore\",\"score\":%lu}", (unsigned long)m->score);
@@ -253,12 +253,12 @@ proto_result_t proto_decode_peer(const char *line, peer_msg_t *out)
         return PROTO_OK;
     }
     if (!strcmp(t, "pstart")) {
-        long speed, in;
+        long speed, nolap, in;
         /* Validate everything (L15): never start at a speed we can't play.
          * "in" is at most 3 s: a stale start from long ago is refused, not obeyed. */
-        if (!get_range(line, "speed", 25, 200, &speed) ||
+        if (!get_range(line, "speed", 25, 200, &speed) || !get_range(line, "nolap", 0, 1, &nolap) ||
             !get_range(line, "in", 0, 3000000, &in)) return PROTO_BAD_CMD;
-        out->type = PM_START; out->speed_pct = speed; out->in_us = in;
+        out->type = PM_START; out->speed_pct = speed; out->no_laptop = nolap; out->in_us = in;
         return PROTO_OK;
     }
     if (!strcmp(t, "pscore")) {

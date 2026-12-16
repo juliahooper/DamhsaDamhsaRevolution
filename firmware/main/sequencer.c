@@ -1,9 +1,10 @@
 /*
  * sequencer.c - highest-priority task. Woken by the beat clock ISR once per
- * SLOT (one "1 / e / & / a" = one beat, 429 ms). Lights the cue strip for the next slot,
- * tells the judge the time, and sends beat + cue events to the screen.
+ * SLOT (one "1 / e / & / a" = one beat, 429 ms). Shows the steps on the
+ * cue strip (with no laptop it also wakes every 20 ms, to slide them along). Tells the judge the time, and sends beat + cue events to the screen.
  *
- * The music is the MP3 on the laptop; this task only keeps its time. The
+ * The music is the MP3 on the laptop; this task only keeps its time (and clicks
+ * the beats on the speaker when there is no laptop). The
  * ticks land exactly on the slots of the MP3:
  *
  *     T0 = the esp_timer time of MP3 position 0 (chosen by game.c)
@@ -24,9 +25,11 @@
 static const dance_t  *s_dance;
 static uint32_t        s_slot_us;
 static volatile bool   s_running;
+static bool            s_no_laptop;       /* speaker keeps the beat, steps slide on the strip */
 static int32_t         s_slot;            /* slot of the latest tick */
 static int32_t         s_end_slot;        /* 1 count after the last step (spec 3) */
 static int64_t         s_t0_us;           /* MP3 position 0 */
+static int32_t         s_offset_us;       /* hearing delay, as the judge uses it */
 static uint16_t        s_cue_idx, s_led_idx;   /* chart cursors */
 
 static void judge_post(const jq_msg_t *m)
@@ -34,12 +37,14 @@ static void judge_post(const jq_msg_t *m)
     if (xQueueSend(g_judge_q, m, 0) != pdTRUE) g_drops_rt++;
 }
 
-void seq_start(const dance_t *d, int64_t t0_us, uint32_t slot_us, int16_t offset_ms)
+void seq_start(const dance_t *d, int64_t t0_us, uint32_t slot_us, int16_t offset_ms, bool no_laptop)
 {
     /* Written before the timer starts, so the first tick sees complete data. */
     s_dance   = d;
     s_slot_us = slot_us;
     s_t0_us   = t0_us;
+    s_no_laptop = no_laptop;
+    s_offset_us = offset_ms * 1000;
     s_end_slot = (d->n_steps ? d->chart[d->n_steps - 1].slot : 0) + 4;
     s_cue_idx = s_led_idx = 0;
 
@@ -71,6 +76,24 @@ void seq_stop(void)
     strip_off();
 }
 
+/* Slide the coming steps along the strip. A step reaches the end exactly when the
+ * judge expects the foot, so "step when it flashes" is a Perfect. */
+static void draw_strip(void)
+{
+    const dance_t *d = s_dance;
+    const int64_t now = esp_timer_get_time();
+    strip_note_t notes[STRIP_LEDS / STRIP_BEAT_LEDS + 2];
+    int n = 0;
+    for (int i = s_led_idx; i < d->n_steps && n < (int)(sizeof notes / sizeof notes[0]); i++) {
+        int64_t left = s_t0_us + slot_time_us(d->chart[i].slot, ANCHOR_US, s_slot_us) + s_offset_us - now;
+        if (left < -STRIP_FLASH_MS * 1000LL) { s_led_idx = i + 1; continue; }   /* landed: done */
+        int64_t at = left > 0 ? left * STRIP_BEAT_LEDS / s_slot_us + 1 : 0;
+        if (at >= STRIP_LEDS) break;                    /* the rest are further away */
+        notes[n++] = (strip_note_t){ .pads = d->chart[i].pads, .at = (int16_t)at };
+    }
+    strip_notes(notes, n);
+}
+
 static void on_tick(int64_t tick_us)
 {
     const dance_t *d = s_dance;
@@ -85,11 +108,20 @@ static void on_tick(int64_t tick_us)
         post_event(&e);
     }
 
-    /* 2. Cue strip: the colour of the square needed on the NEXT slot. */
-    while (s_led_idx < d->n_steps && d->chart[s_led_idx].slot < s_slot + 1) s_led_idx++;
-    uint8_t next = (s_led_idx < d->n_steps && d->chart[s_led_idx].slot == s_slot + 1)
-                   ? d->chart[s_led_idx].pads : 0;
-    strip_cue(next);
+    /*    No laptop: click the beat, from the click bar on. High on the "1" of each
+     *    count and on all 4 beats before the first step's count ("5, 6, 7, 8"). */
+    if (s_no_laptop && s_slot >= -4) {
+        int32_t start = d->n_steps ? d->chart[0].slot / 4 * 4 : 0;
+        buzzer_click(s_slot % 4 == 0 || (s_slot >= start - 4 && s_slot < start));
+    }
+
+    /* 2. Cue strip, with the web page: the colour of the square needed on the NEXT
+     *    slot. The screen shows the exact moment. (No laptop: draw_strip.) */
+    if (!s_no_laptop) {
+        while (s_led_idx < d->n_steps && d->chart[s_led_idx].slot < s_slot + 1) s_led_idx++;
+        strip_cue(s_led_idx < d->n_steps && d->chart[s_led_idx].slot == s_slot + 1
+                  ? d->chart[s_led_idx].pads : 0);
+    }
 
     /* 3. Cue events: tell the screen about steps 4 counts ahead. "due" is when
      *    the step is in the MUSIC (no offset): the screen draws it on the beat. */
@@ -120,10 +152,12 @@ void seq_task(void *arg)
     beat_clock_init(xTaskGetCurrentTaskHandle());     /* timer ISR lands on core 1 */
     audio_leds_init();
     for (;;) {
-        /* Block until the beat ISR gives a notification, or 500 ms passes. */
-        uint32_t n = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
+        /* Block until the beat ISR gives a notification, or it's time to move the lights. */
+        bool slide = s_running && s_no_laptop;
+        uint32_t n = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(slide ? STRIP_FRAME_MS : 500));
         xEventGroupSetBits(g_alive, ALIVE_SEQ);       /* watchdog check-in (L12) */
         if (n > 1) g_drops_rt += n - 1;               /* we fell behind: count it */
         if (n && s_running) on_tick(beat_clock_last_tick_us());
+        if (!n && s_running && s_no_laptop) draw_strip();   /* never delays a tick: drawn between them */
     }
 }

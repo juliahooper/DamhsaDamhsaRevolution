@@ -22,7 +22,8 @@
  * Music sync (DANCE_SPEC 7): on start we choose T0 = now + START_LEAD_MS and
  * send it to the page in a "go" event; the page plays the MP3 so position 0
  * lands at T0, and the board judges every step against T0. The start button
- * works too, without music, so the game still runs with no laptop.
+ * works too. With no laptop there is no MP3 or screen: the speaker clicks the beat
+ * and the steps slide along the strip.
  */
 #include "app.h"
 #include "sequencer.h"
@@ -38,6 +39,7 @@
 static game_state_t s_state = ST_IDLE;
 static int16_t  s_offset_ms = OFFSET_MS_DEFAULT;   /* hearing delay, set from the web */
 static uint8_t  s_speed_pct = SPEED_PCT_DEFAULT;   /* v1: always 100 (v2: Easy mode)  */
+static bool     s_host_seen;      /* the web page has talked to us: it plays the music */
 static uint16_t s_last_id;        /* duplicate detection for retried commands */
 
 /* ---- Two-player state: only this task touches it, so no locks (L10) ---- */
@@ -68,14 +70,17 @@ static void send_state(void)
     post_event(&e);
 }
 
-/* Start the dance with MP3 position 0 at t0_us, and tell the page when (spec 7). */
-static void begin_dance(int64_t t0_us, uint8_t speed_pct)
+/* Start the dance with MP3 position 0 at t0_us, and tell the page when (spec 7).
+ * no_laptop: the speaker plays the beat. It has no delay to allow for: the
+ * hearing offset is for the laptop's sound. */
+static void begin_dance(int64_t t0_us, uint8_t speed_pct, bool no_laptop)
 {
     uint32_t slot_us = slot_us_at(SLOT_US, speed_pct);
-    seq_start(&g_dance, t0_us, slot_us, s_offset_ms);
+    int16_t offset_ms = no_laptop ? 0 : s_offset_ms;
+    seq_start(&g_dance, t0_us, slot_us, offset_ms, no_laptop);
     event_t e = { .type = EV_GO, .t_ms = now_ms(),
                   .go = { .t0_ms = (int32_t)(t0_us / 1000), .slot_us = slot_us,
-                          .speed_pct = speed_pct, .offset_ms = s_offset_ms,
+                          .speed_pct = speed_pct, .offset_ms = offset_ms,
                           .first = g_dance.n_steps ? g_dance.chart[0].slot : 0 } };
     post_event(&e);
 }
@@ -130,9 +135,9 @@ static void reset_battle(void)
 /* The result with no laptop: strip colour + a jingle (L13). */
 static void show_winner(int w)
 {
-    static const tone_t WIN[]  = { {523, 120}, {659, 120}, {784, 120}, {1047, 400} };
-    static const tone_t LOSE[] = { {392, 250}, {330, 250}, {262, 500} };
-    static const tone_t DRAW[] = { {523, 150}, {0, 80}, {523, 150} };
+    static const tone_t WIN[]  = { {1047, 120}, {1319, 120}, {1568, 120}, {2093, 400} };
+    static const tone_t LOSE[] = { {784, 250}, {659, 250}, {523, 500} };
+    static const tone_t DRAW[] = { {1047, 150}, {0, 80}, {1047, 150} };
     if (w > 0)      { strip_result(w); buzzer_tune(WIN,  4); }
     else if (w < 0) { strip_result(w); buzzer_tune(LOSE, 3); }
     else            { strip_result(w); buzzer_tune(DRAW, 3); }
@@ -159,16 +164,17 @@ static const char *start_round(int32_t dance)
     /* The music starts from the top START_LEAD_MS from now (L8: a deadline we
      * chose). The MP3 opens with the click bar the dancer counts in on, so
      * nothing is skipped: T0 = MP3 position 0 is START_LEAD_MS ahead, and the
-     * first step (count 1) is 0.7 + 1.715 = 2.4 s away. */
+     * first step (count 9) is 16.1 s away. */
     int64_t t0 = esp_timer_get_time() + START_LEAD_MS * 1000LL;
     if (s_players == 2 && peer_is_up()) {
         /* We lead this round: the other board uses the same T0. */
         s_start_id = next_peer_id();
-        peer_msg_t m = { .type = PM_START, .id = s_start_id, .speed_pct = s_speed_pct, .t0_us = t0 };
+        peer_msg_t m = { .type = PM_START, .id = s_start_id, .speed_pct = s_speed_pct,
+                         .no_laptop = !s_host_seen, .t0_us = t0 };
         post_peer(&m);
         s_battle = B_ASKING;                      /* B_ON once they ack */
     }
-    begin_dance(t0, s_speed_pct);
+    begin_dance(t0, s_speed_pct, !s_host_seen);
     go(ST_PLAYING);
     return NULL;
 }
@@ -245,7 +251,7 @@ static const char *handle(const cmd_t *c)
         if (s_state == ST_PLAYING) return "busy"; /* both pressed at once: each plays solo */
         reset_battle();
         s_battle = B_ON;
-        begin_dance(c->start.t0_us, c->start.speed_pct);   /* same T0 and speed as the leader */
+        begin_dance(c->start.t0_us, c->start.speed_pct, c->start.no_laptop);   /* all as the leader */
         go(ST_PLAYING);
         post_battle("live");
         return NULL;
@@ -310,6 +316,7 @@ void game_task(void *arg)
         cmd_t c;
         /* Wait up to 20 ms for a command; the timeout doubles as the button poll. */
         if (xQueueReceive(g_cmd_q, &c, pdMS_TO_TICKS(20)) == pdTRUE) {
+            if (c.id != 0 && !c.from_peer) s_host_seen = true;
             if (c.from_peer) {
                 handle_from_peer(&c);
             } else if (c.id != 0 && c.id == s_last_id) {

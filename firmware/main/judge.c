@@ -57,7 +57,7 @@ static void publish_snapshot(void)
     xSemaphoreGive(g_snap_mtx);
 }
 
-/* Pop-up on the page + tone on the buzzer, together (spec 4.3). The tone is
+/* Pop-up on the page + tone on the speaker, together (spec 4.3). The tone is
  * a timer-driven tune, so starting it never blocks the judge (spec 4.4). */
 static void popup(popup_t p, int64_t now_us)
 {
@@ -211,14 +211,31 @@ void judge_take_latency(uint32_t *avg_us, uint32_t *max_us, uint32_t *n)
     portEXIT_CRITICAL(&s_lat_mux);
 }
 
+/* How long to wait for a message: until the next step's window closes, so a miss
+ * is called then. Waiting for the next beat would put it 429 ms after the step,
+ * just as the NEXT shamrock lands, and it would look like that one was missed. */
+static TickType_t wait_ticks(void)
+{
+    int64_t ms = 500;                             /* idle: just the watchdog check-in */
+    if (s_active && s_cursor < s_dance->n_steps) {
+        int64_t left = expected_us(s_cursor) + WIN_OK_MS * 1000LL - esp_timer_get_time();
+        int64_t until = left > 0 ? left / 1000 + 1 : 0;
+        if (until < ms) ms = until;
+    }
+    return pdMS_TO_TICKS(ms) + 1;                 /* +1: never wake just before the deadline */
+}
+
 void judge_task(void *arg)
 {
     pads_init();                                  /* pad ISR lands on core 1 */
     jq_msg_t m;
     for (;;) {
-        BaseType_t got = xQueueReceive(g_judge_q, &m, pdMS_TO_TICKS(500));
+        BaseType_t got = xQueueReceive(g_judge_q, &m, wait_ticks());
         xEventGroupSetBits(g_alive, ALIVE_JUDGE);
-        if (!got) continue;
+        if (!got) {                               /* no step came: sweep for misses now */
+            if (s_active) on_tick(esp_timer_get_time());
+            continue;
+        }
         switch (m.type) {
         case JQ_START: on_start(&m); break;
         case JQ_HIT:   if (s_active) on_hit(m.zone, m.t_us); break;

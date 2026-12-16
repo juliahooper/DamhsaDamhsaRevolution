@@ -167,6 +167,8 @@
       this.cueNext = 0;
       this.sweep = 0;
       this._tick();
+      /* like judge.c: call a miss as soon as the step's window closes, not on the next beat */
+      this.chart.forEach((_, i) => this._later(this._expected(i) + WIN[2] + 1, () => this._sweepMisses()));
       if (this.opts.bot) this._botPlan();
     }
 

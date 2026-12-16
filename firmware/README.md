@@ -53,7 +53,14 @@ A step at slot `s = (count - 1) * 4 + sub` (sub 0..3 = "1", "e", "&", "a") is du
 - Every timing and scoring number is in one block in `main/app.h`; the steps are in `main/dance_cooleys.c`.
 - The squares and their colours (screen lanes and cue strip): LB left back = blue, LF left front = pink,
   RF right front = purple, RB right back = yellow (`SQUARE_RGB` in `audio_leds.c`, `LANES` in `web/js/highway.js`).
-- The start button still starts a round (no music), so the game runs without a laptop.
+- LED strip: in a round with the web page it shows the colour of the next square, one beat ahead. With no
+  laptop it is a small copy of the screen: each step slides towards the wired end and flashes there at the
+  moment to step. About 4 beats show; sizes are `STRIP_*` in `app.h`.
+- A miss is called as soon as the step's window closes (135 ms after it was due), not on the next beat.
+- The start button also starts a round. If no web page has connected since the board was switched on,
+  the speaker clicks every beat instead of the music: high on the "1" of each count and on the 4 beats
+  before the first step. The hearing delay is then 0, as the speaker has none. In a battle the
+  board that started the round tells the other one which way to run (`nolap` in `pstart`).
 
 ## Two-player ("Feis Battle")
 Both boards run the identical build. Wire them with 3 wires (crossed over):
@@ -86,7 +93,7 @@ cd ../web && python -m http.server 8000     # open http://localhost:8000 in Chro
 | judge.c | matches landings to steps, sevens, active object (prio 18) | L7, L10 |
 | score.c | rating windows, points, streaks: pure, host-tested | L9, L18 |
 | game.c | state machine + commands (prio 14) | L9, L15 |
-| audio_leds.c | LEDC PWM buzzer tones + WS2812B cue strip on RMT (`strip_test/` checks a strip on its own) | L8, L11, L13, L14 |
+| audio_leds.c | LEDC PWM speaker: beat clicks, streak tones, jingles + WS2812B cue strip on RMT (`strip_test/` checks a strip on its own) | L8, L11, L13, L14 |
 | dance.h, dance_cooleys.c | the steps and sevens as const data in flash | L4, L9 |
 | protocol.c | line framing, CRC-16, ack/retry | L15 |
 | host_link.c | UART rx/tx tasks on core 0 | L15 |
