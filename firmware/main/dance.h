@@ -37,7 +37,7 @@ typedef struct {
     uint8_t          n_segments;
 } dance_t;
 
-extern const dance_t g_dance;     /* v1 has one dance: Cooley's Reel */
+extern const dance_t g_dance;     /* one dance: the Beginners Reel */
 #define DANCE_MAX_STEPS 512       /* judge's per-step table size; host test checks the chart fits */
 
 /* Slot length at a playback speed (spec 6). v1: speed_pct = 100. */
