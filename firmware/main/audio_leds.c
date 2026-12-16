@@ -21,10 +21,10 @@
  * look right on the strip. 0..255, kept low: the strip runs from USB power. */
 typedef struct { uint8_t r, g, b; } rgb_t;
 static const rgb_t SQUARE_RGB[N_ZONES] = {
-    [0] = { 64,  0, 26 },                     /* LB pink   */
-    [1] = {  0,  0, 64 },                     /* LF blue   */
-    [2] = { 64, 16,  0 },                     /* RF orange */
-    [3] = {  0, 64,  0 },                     /* RB green  */
+    [0] = {  0, 20, 64 },                     /* LB blue   */
+    [1] = { 64,  0, 20 },                     /* LF pink   */
+    [2] = { 34,  0, 64 },                     /* RF purple */
+    [3] = { 64, 40,  0 },                     /* RB yellow */
 };
 
 #define STRIP_FRAME_US (STRIP_LEDS * 24 * 12 / 10)   /* 24 bits per LED, 1.2 us each */
