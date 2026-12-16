@@ -1,0 +1,76 @@
+$date
+  2026-12-15 18:21:53
+$end
+$version
+  ScanaStudio 6.0.36
+$end
+$comment
+  SQ200 (sn 1003200024257), 10000000 Hz, samples 0 to 4000000
+$end
+$comment
+  trigger at #400002
+$end
+$timescale 100 ns $end
+$scope module SQ200_(sn_1003200024257) $end
+$var wire 1 ! Channel_1 $end
+$var wire 1 " Channel_2 $end
+$var wire 1 # Channel_3 $end
+$var wire 1 $ Channel_4 $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+1!
+0"
+0#
+1$
+$end
+#400001
+0!
+#400030
+1"
+#400104
+0"
+#2294429
+1!
+#2294439
+1"
+#2294451
+0"
+#2295832
+0!
+#2295860
+1"
+#2295872
+0"
+#2301638
+1!
+#2301649
+1"
+#2301661
+0"
+#2316725
+0!
+#2316753
+1"
+#2316765
+0"
+#2318159
+1!
+#2318170
+1"
+#2318181
+0"
+#2318273
+0!
+#2318302
+1"
+#2318314
+0"
+#2318977
+1!
+#2318988
+1"
+#2319000
+0"
+#4000000
