@@ -31,10 +31,13 @@ static int32_t         s_end_slot;        /* 1 count after the last step (spec 3
 static int64_t         s_t0_us;           /* MP3 position 0 */
 static int32_t         s_offset_us;       /* hearing delay, as the judge uses it */
 static uint16_t        s_cue_idx, s_led_idx;   /* chart cursors */
+static bool            s_judge_told_end;  /* JQ_END reached the judge this round */
 
-static void judge_post(const jq_msg_t *m)
+static bool judge_post(const jq_msg_t *m)
 {
-    if (xQueueSend(g_judge_q, m, 0) != pdTRUE) g_drops_rt++;
+    if (xQueueSend(g_judge_q, m, 0) == pdTRUE) return true;
+    g_drops_rt++;
+    return false;
 }
 
 void seq_start(const dance_t *d, int64_t t0_us, uint32_t slot_us, int16_t offset_ms, bool no_laptop)
@@ -47,12 +50,13 @@ void seq_start(const dance_t *d, int64_t t0_us, uint32_t slot_us, int16_t offset
     s_offset_us = offset_ms * 1000;
     s_end_slot = (d->n_steps ? d->chart[d->n_steps - 1].slot : 0) + 4;
     s_cue_idx = s_led_idx = 0;
+    s_judge_told_end = false;
 
     /* First tick = the first slot still to come, so tick k is always slot k.
-     * Slot 0 is count 1; slots before it are negative (the click bar at the top
-     * of the MP3 is slots -4..-1). Starting there lets the cues for the first
-     * steps reach the screen before count 1. A late start (the other board)
-     * joins part-way through instead. */
+     * Slot 0 is count 1. The music starts part-way in (PLAY_FROM_US = count 5,
+     * slot 16), so slot 0 is already in the past and the first tick is slot 15,
+     * just before the music. The first step (slot 32) is 16 slots on, so its
+     * cue still reaches the screen 4 counts early. */
     int64_t now = esp_timer_get_time();
     int64_t ahead = (t0_us + ANCHOR_US) - now;           /* time until slot 0 */
     int32_t k0 = ahead >= 0 ? -(int32_t)(ahead / slot_us)                 /* floor towards slot 0 */
@@ -137,13 +141,20 @@ static void on_tick(int64_t tick_us)
     jq_msg_t t = { .type = JQ_TICK, .t_us = tick_us };
     judge_post(&t);
 
-    /* 5. End of the dance, 1 count after the last step. */
+    /* 5. End of the dance, 1 count after the last step. Both messages MUST
+     *    arrive, or the round never ends. Still zero timeout (we never wait):
+     *    if a queue is full, the drop is counted and the next tick tries again.
+     *    The timer keeps ticking until the game task stops it. */
     if (s_slot >= s_end_slot) {
-        jq_msg_t m = { .type = JQ_END };
-        judge_post(&m);
-        cmd_t c = { .type = CMD_SONG_DONE };
-        xQueueSend(g_cmd_q, &c, 0);
-        s_running = false;          /* game task stops the clock */
+        if (!s_judge_told_end) {
+            jq_msg_t m = { .type = JQ_END, .stopped = false };
+            s_judge_told_end = judge_post(&m);
+        }
+        if (s_judge_told_end) {
+            cmd_t c = { .type = CMD_SONG_DONE };
+            if (xQueueSend(g_cmd_q, &c, 0) == pdTRUE) s_running = false;
+            else g_drops_rt++;
+        }
     }
 }
 

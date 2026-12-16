@@ -59,7 +59,10 @@
       this.port = null;
       this.mock = null;
       this.status = 'off';
-      this.nextId = 1;
+      /* Random first id, 1..65535: after a page reload our ids don't start
+       * again at 1, so the board can't mistake a new command for a retry of
+       * the last one it saw (same idea as the board's peer ids, game.c). */
+      this.nextId = 1 + Math.floor(Math.random() * 65535);
       this.pending = new Map();      /* id -> {frame, tries, timer, resolve} */
       this.lastQ = null;
       this.stats = { rx: 0, bad: 0, gaps: 0, retries: 0, failed: 0 };

@@ -1,6 +1,6 @@
 /*
- * dance_cooleys.c - Cooley's Reel (music: web/audio/cooleys.mp3, a 140 BPM
- * backing track). DATA ONLY.
+ * dance_cooleys.c - the Beginners Reel, danced to Cooley's Reel (music:
+ * web/audio/cooleys.mp3, a 140 BPM backing track). DATA ONLY.
  *
  * One count = one bar = 4 beats, so "1 e & a" are the 4 beats of the bar.
  * Count 1 is the band's first bar (1.715 s, after the 4 clicks). The band
@@ -63,7 +63,7 @@ static const segment_t cooleys_segments[] = {
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 const dance_t g_dance = {
-    .id = "cooleys", .name = "Cooley's Reel",
+    .id = "cooleys", .name = "Beginners Reel",   /* id: protocol name of the track */
     .chart = cooleys_chart,       .n_steps = COUNT(cooleys_chart),
     .segments = cooleys_segments, .n_segments = COUNT(cooleys_segments),
 };

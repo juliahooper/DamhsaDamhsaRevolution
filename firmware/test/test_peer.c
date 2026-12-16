@@ -162,15 +162,19 @@ static void test_host_additions(void)
                                                        .speed_pct = 100, .offset_ms = 50, .first = 0 } };
     CHECK(proto_encode_event(&e, 4, out, sizeof out) > 0 && strstr(out, "\"t0\":2000") &&
           strstr(out, "\"slot_us\":428571") && strstr(out, "\"anchor_us\":1715000") &&
-          strstr(out, "\"first\":0"));
+          strstr(out, "\"first\":0") && strstr(out, "\"from\":8572136"));   /* music starts at count 5 */
+    CHECK(strlen(out) < PROTO_LINE_MAX);                     /* the page drops longer lines */
     printf("   %s", out);
     e = (event_t){ .type = EV_BEAT, .t_ms = 3715, .beat = { .n = 1, .b = 2 } };   /* count 1, "&" */
     CHECK(proto_encode_event(&e, 4, out, sizeof out) > 0 && strstr(out, "\"n\":1,\"b\":2"));
     e = (event_t){ .type = EV_POPUP, .popup = { "sevens" } };
     CHECK(proto_encode_event(&e, 5, out, sizeof out) > 0 && strstr(out, "\"k\":\"sevens\""));
     e = (event_t){ .type = EV_END, .end = { .score = 70, .perfect = 9, .good = 3, .ok = 2, .miss = 1, .acc_pct = 88 } };
-    CHECK(proto_encode_event(&e, 6, out, sizeof out) > 0 && strstr(out, "\"o\":2") && strstr(out, "\"m\":1"));
+    CHECK(proto_encode_event(&e, 6, out, sizeof out) > 0 && strstr(out, "\"o\":2") && strstr(out, "\"m\":1") &&
+          strstr(out, "\"why\":\"done\""));
     printf("   %s", out);
+    e.end.stopped = true;                                          /* stop pressed part-way */
+    CHECK(proto_encode_event(&e, 7, out, sizeof out) > 0 && strstr(out, "\"why\":\"stop\""));
 
     const char *ok_starts[]  = { "{\"cmd\":\"start\",\"id\":5}", "{\"cmd\":\"start\",\"song\":\"cooleys\",\"id\":5}" };
     for (int i = 0; i < 2; i++) {

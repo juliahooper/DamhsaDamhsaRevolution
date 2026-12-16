@@ -25,6 +25,7 @@
  * works too. With no laptop there is no MP3 or screen: the speaker clicks the beat
  * and the steps slide along the strip.
  */
+#include <string.h>
 #include "app.h"
 #include "sequencer.h"
 #include "dance.h"
@@ -41,6 +42,15 @@ static int16_t  s_offset_ms = OFFSET_MS_DEFAULT;   /* hearing delay, set from th
 static uint8_t  s_speed_pct = SPEED_PCT_DEFAULT;   /* v1: always 100 (v2: Easy mode)  */
 static bool     s_host_seen;      /* the web page has talked to us: it plays the music */
 static uint16_t s_last_id;        /* duplicate detection for retried commands */
+static const char *s_last_err;    /* ... and the answer we gave it (NULL = ok)       */
+
+/* The last round's result and battle verdict, kept until the next start. If
+ * the USB cable was out when they were sent, the page asks again with hello
+ * on reconnect and gets them again (we kept judging while it was away). */
+static event_t  s_last_end;       /* EV_END                                          */
+static bool     s_have_end;
+static event_t  s_last_verdict;   /* EV_BATTLE: win / lose / draw / none              */
+static bool     s_have_verdict;
 
 /* ---- Two-player state: only this task touches it, so no locks (L10) ---- */
 static uint8_t  s_players = 2;    /* 2 = battle whenever the other board is connected */
@@ -77,6 +87,7 @@ static void begin_dance(int64_t t0_us, uint8_t speed_pct, bool no_laptop)
 {
     uint32_t slot_us = slot_us_at(SLOT_US, speed_pct);
     int16_t offset_ms = no_laptop ? 0 : s_offset_ms;
+    s_have_end = s_have_verdict = false;          /* a new round: forget the old result */
     seq_start(&g_dance, t0_us, slot_us, offset_ms, no_laptop);
     event_t e = { .type = EV_GO, .t_ms = now_ms(),
                   .go = { .t0_ms = (int32_t)(t0_us / 1000), .slot_us = slot_us,
@@ -123,6 +134,10 @@ static void post_battle(const char *res)
                               .them = s_have_theirs ? s_theirs.score : s_their_score,
                               .res  = res } };
     post_event(&e);
+    if (strcmp(res, "live") != 0) {               /* the verdict: keep it for a reconnect */
+        s_last_verdict = e;
+        s_have_verdict = true;
+    }
 }
 
 static void reset_battle(void)
@@ -161,11 +176,12 @@ static const char *start_round(int32_t dance)
     if (dance != 0) return "bad_song";            /* v1 has one dance */
     reset_battle();
 
-    /* The music starts from the top START_LEAD_MS from now (L8: a deadline we
-     * chose). The MP3 opens with the click bar the dancer counts in on, so
-     * nothing is skipped: T0 = MP3 position 0 is START_LEAD_MS ahead, and the
-     * first step (count 9) is 16.1 s away. */
-    int64_t t0 = esp_timer_get_time() + START_LEAD_MS * 1000LL;
+    /* The music starts playing START_LEAD_MS from now (L8: a deadline we
+     * chose), from PLAY_FROM_US into the MP3 (count 5). So T0, the moment MP3
+     * position 0 WOULD have played, is in the past: that's fine, every step
+     * time is still T0 + its place in the MP3. First step: 7.6 s from now.
+     * No laptop: the speaker clicks from the same point, so the wait is as short. */
+    int64_t t0 = esp_timer_get_time() + START_LEAD_MS * 1000LL - PLAY_FROM_US;
     if (s_players == 2 && peer_is_up()) {
         /* We lead this round: the other board uses the same T0. */
         s_start_id = next_peer_id();
@@ -179,21 +195,29 @@ static const char *start_round(int32_t dance)
     return NULL;
 }
 
+/* Stop mid-dance is a normal way to finish (half the dance is fine): the
+ * judge sends the results so far, marked "stopped", and we go to RESULTS just
+ * as at the end of the song. Stop on the results screen clears back to IDLE. */
 static void stop_round(bool tell_peer)
 {
-    if (s_state == ST_PLAYING) {
+    bool was_playing = (s_state == ST_PLAYING);
+    if (was_playing) {
         seq_stop();
-        jq_msg_t m = { .type = JQ_END };
-        xQueueSend(g_judge_q, &m, 0);
+        jq_msg_t m = { .type = JQ_END, .stopped = true };
+        if (xQueueSend(g_judge_q, &m, 0) != pdTRUE) g_drops_rt++;
     } else {
         strip_off();                              /* clear any battle result lights */
     }
-    if (tell_peer && s_battle != B_OFF) {         /* stop on either board stops both */
-        peer_msg_t m = { .type = PM_STOP, .id = next_peer_id() };
-        post_peer(&m);
+    if (s_battle != B_OFF) {
+        if (tell_peer) {                          /* stop on either board stops both */
+            peer_msg_t m = { .type = PM_STOP, .id = next_peer_id() };
+            post_peer(&m);
+        }
+        post_battle("none");                      /* a stopped battle has no winner: say
+                                                     so now, the page needn't wait for one */
     }
     reset_battle();
-    go(ST_IDLE);
+    go(was_playing ? ST_RESULTS : ST_IDLE);
 }
 
 /* Returns NULL on success, or a short error code for the err reply. */
@@ -202,6 +226,12 @@ static const char *handle(const cmd_t *c)
     switch (c->type) {
     case CMD_HELLO:                               /* (re)connect: full snapshot */
         send_state();
+        /* Cable pulled mid-dance: we finished without the page. Send the
+         * result (and battle verdict) again so it can show the results. */
+        if (s_state == ST_RESULTS) {
+            if (s_have_end)     { s_last_end.t_ms = now_ms();     post_event(&s_last_end); }
+            if (s_have_verdict) { s_last_verdict.t_ms = now_ms(); post_event(&s_last_verdict); }
+        }
         return NULL;
 
     case CMD_START:
@@ -212,6 +242,8 @@ static const char *handle(const cmd_t *c)
         return NULL;
 
     case CMD_SONG_DONE:
+        /* Stop pressed just before the end: we are already in RESULTS. */
+        if (s_state != ST_PLAYING) return NULL;
         seq_stop();
         go(ST_RESULTS);
         return NULL;
@@ -237,6 +269,8 @@ static const char *handle(const cmd_t *c)
     case CMD_RESULT:                              /* from our judge, at the end */
         s_mine = c->res;
         s_have_mine = true;
+        s_last_end = (event_t){ .type = EV_END, .t_ms = now_ms(), .end = c->res };
+        s_have_end = true;
         if (s_battle == B_ON) {
             peer_msg_t m = { .type = PM_END, .id = next_peer_id(), .res = s_mine };
             post_peer(&m);
@@ -320,10 +354,13 @@ void game_task(void *arg)
             if (c.from_peer) {
                 handle_from_peer(&c);
             } else if (c.id != 0 && c.id == s_last_id) {
-                reply(c.id, NULL);                /* a retry we already did: ack again */
+                /* A retry of the command we just did (its ack was lost): don't do
+                 * it twice, give the SAME answer again, ok or err (L15). */
+                reply(c.id, s_last_err);
             } else {
-                reply(c.id, handle(&c));
-                if (c.id) s_last_id = c.id;
+                const char *err = handle(&c);
+                reply(c.id, err);
+                if (c.id) { s_last_id = c.id; s_last_err = err; }
             }
         }
 

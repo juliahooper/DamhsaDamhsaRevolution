@@ -32,7 +32,7 @@ static uint16_t s_cursor;                  /* first step not fully resolved */
 static uint8_t  s_done[MAX_STEPS];         /* square bits already hit or missed */
 
 static uint32_t s_score;
-static uint16_t s_perfect, s_good, s_ok, s_miss, s_stray, s_notes;
+static uint16_t s_perfect, s_good, s_ok, s_miss, s_stray;
 static streak_t s_streak;
 
 /* Sevens (spec 4.2): each segment covers chart steps [first, last]. One miss
@@ -75,12 +75,9 @@ static void on_start(const jq_msg_t *m)
     s_slot_us = m->slot_us;
     s_offset_us = m->offset_us;
     s_cursor = 0;
-    s_score = s_perfect = s_good = s_ok = s_miss = s_stray = s_notes = 0;
+    s_score = s_perfect = s_good = s_ok = s_miss = s_stray = 0;
     s_streak = (streak_t){ 0 };
-    for (int i = 0; i < s_dance->n_steps && i < MAX_STEPS; i++) {
-        s_done[i] = 0;
-        s_notes += __builtin_popcount(s_dance->chart[i].pads);
-    }
+    for (int i = 0; i < s_dance->n_steps && i < MAX_STEPS; i++) s_done[i] = 0;
     /* Which steps does each bonus segment cover? (-1 = none yet) */
     for (int g = 0; g < s_dance->n_segments && g < MAX_SEGMENTS; g++) {
         const segment_t *sg = &s_dance->segments[g];
@@ -185,20 +182,27 @@ static void on_tick(int64_t now_us)
     publish_snapshot();
 }
 
-static void on_end(void)
+/* stopped: the dancer pressed stop part-way (a normal finish, not an error).
+ * Accuracy is out of the steps that were due: every step is either rated or
+ * swept as a miss, so P + G + O + M is the steps so far. At the end of the
+ * song that is the whole dance; after a stop it is the part that was danced,
+ * so half the dance done well still scores high accuracy. */
+static void on_end(bool stopped)
 {
     s_active = false;
-    uint32_t max_pts = (uint32_t)s_notes * PTS_PERFECT;
+    uint32_t due = (uint32_t)s_perfect + s_good + s_ok + s_miss;
+    uint32_t max_pts = due * PTS_PERFECT;
     uint32_t got = (uint32_t)s_perfect * PTS_PERFECT + s_good * PTS_GOOD + s_ok * PTS_OK;
     uint32_t acc = max_pts ? got * 100u / max_pts : 0;
     event_t e = { .type = EV_END, .t_ms = esp_timer_get_time() / 1000,
                   .end = { .score = s_score, .perfect = s_perfect, .good = s_good,
-                           .ok = s_ok, .miss = s_miss, .acc_pct = acc } };
+                           .ok = s_ok, .miss = s_miss, .acc_pct = acc, .stopped = stopped } };
     post_event(&e);
     /* The game task decides the battle, so it gets our result as a message (L10). */
     cmd_t c = { .type = CMD_RESULT, .res = e.end };
     if (xQueueSend(g_cmd_q, &c, 0) != pdTRUE) g_drops_rt++;
-    cloud_push_result(s_score, acc);             /* ring buffer, never blocks */
+    /* Leaderboard: whole dances only, so scores compare fairly. */
+    if (!stopped) cloud_push_result(s_score, acc);   /* ring buffer, never blocks */
 }
 
 void judge_take_latency(uint32_t *avg_us, uint32_t *max_us, uint32_t *n)
@@ -240,7 +244,7 @@ void judge_task(void *arg)
         case JQ_START: on_start(&m); break;
         case JQ_HIT:   if (s_active) on_hit(m.zone, m.t_us); break;
         case JQ_TICK:  if (s_active) on_tick(m.t_us); break;
-        case JQ_END:   if (s_active) on_end(); break;
+        case JQ_END:   if (s_active) on_end(m.stopped); break;
         }
     }
 }

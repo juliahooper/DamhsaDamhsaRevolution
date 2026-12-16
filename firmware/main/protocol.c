@@ -87,9 +87,10 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
         n = snprintf(out, cap, HDR ",\"z\":%u}", H("miss"), e->miss.zone);
         break;
     case EV_END:
-        n = snprintf(out, cap, HDR ",\"score\":%lu,\"p\":%u,\"g\":%u,\"o\":%u,\"m\":%u,\"acc\":%u}", H("end"),
-                     (unsigned long)e->end.score, e->end.perfect, e->end.good, e->end.ok, e->end.miss,
-                     e->end.acc_pct);
+        /* why: "done" = the song ended, "stop" = stopped part-way (totals so far) */
+        n = snprintf(out, cap, HDR ",\"score\":%lu,\"p\":%u,\"g\":%u,\"o\":%u,\"m\":%u,\"acc\":%u,\"why\":\"%s\"}",
+                     H("end"), (unsigned long)e->end.score, e->end.perfect, e->end.good, e->end.ok,
+                     e->end.miss, e->end.acc_pct, e->end.stopped ? "stop" : "done");
         break;
     case EV_FAULT:
         n = snprintf(out, cap, HDR ",\"code\":\"%s\",\"z\":%u}", H("fault"), e->fault.code, e->fault.zone);
@@ -106,11 +107,11 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
         n = snprintf(out, cap, HDR ",\"me\":%lu,\"them\":%lu,\"res\":\"%s\"}", H("battle"),
                      (unsigned long)e->battle.me, (unsigned long)e->battle.them, e->battle.res);
         break;
-    case EV_GO:    /* spec 7: MP3 position 0 is at device time t0 (just ahead: the page
-                      plays from the top). first = slot of the first step, so the page
-                      can time the count-in bar before it */
-        n = snprintf(out, cap, HDR ",\"t0\":%ld,\"slot_us\":%lu,\"anchor_us\":%lu,\"off\":%d,\"speed\":%u,\"first\":%u}",
-                     H("go"), (long)e->go.t0_ms, (unsigned long)e->go.slot_us,
+    case EV_GO:    /* spec 7: MP3 position 0 is at device time t0 (in the past: the
+                      page plays from "from" us into the MP3, at t0 + from). first =
+                      slot of the first step, so the page can time the count-in bar */
+        n = snprintf(out, cap, HDR ",\"t0\":%ld,\"from\":%lu,\"slot_us\":%lu,\"anchor_us\":%lu,\"off\":%d,\"speed\":%u,\"first\":%u}",
+                     H("go"), (long)e->go.t0_ms, (unsigned long)PLAY_FROM_US, (unsigned long)e->go.slot_us,
                      (unsigned long)ANCHOR_US, e->go.offset_ms, e->go.speed_pct, e->go.first);
         break;
     case EV_POPUP: /* spec 4.4: the page owns the words; we only say which one */

@@ -1,12 +1,14 @@
 /*
  * monitor.c - the supervisor (L12) and the statistics source (L2, L8).
  *
- * Every second:
+ * Every 250 ms (STUCK_POLL_MS):
+ *   - Stuck pad: a pad held closed for PAD_STUCK_MS (4.5 s) is reported as a
+ *     fault, once per hold. The page shows "Yellow PAD STUCK. Lift off!".
+ * Every second (every 4th wake-up):
  *   1. Watchdog: feed the task watchdog ONLY if every important task checked
  *      in during the last second. One stuck task -> no feed -> reset.
- *   2. Stuck pad: a pad held closed for 3 s is reported as a fault.
- *   3. Stats: CPU % per task, latency, drops, stack high-water marks -> host.
- *   4. Peer link: heartbeat to the other board, PEER_LOST if it goes quiet.
+ *   2. Stats: CPU % per task, latency, drops, stack high-water marks -> host.
+ *   3. Peer link: heartbeat to the other board, PEER_LOST if it goes quiet.
  *      Losing the peer is a fault we REPORT, never one that resets us.
  *
  * Also owns the stress test: "burner" tasks that waste CPU at a priority above
@@ -100,12 +102,33 @@ void monitor_task(void *arg)
 {
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));       /* only the monitor feeds the dog */
     report_reset_reason();
-    int stuck_s[N_ZONES] = { 0 };
+    int64_t held_since[N_ZONES] = { 0 };          /* 0 = not pressed at the last look */
+    bool    reported[N_ZONES]   = { false };      /* one fault per hold, not one per poll */
+    int     polls = 0;
     TaskHandle_t seq = xTaskGetHandle("seq"), judge = xTaskGetHandle("judge");
 
     TickType_t last = xTaskGetTickCount();
     for (;;) {
-        vTaskDelayUntil(&last, pdMS_TO_TICKS(1000));   /* exactly 1 Hz, no drift */
+        vTaskDelayUntil(&last, pdMS_TO_TICKS(STUCK_POLL_MS));   /* exactly 4 Hz, no drift */
+
+        /* Stuck pad, on every wake-up so 4.5 s is timed to within one poll
+         * (the fault comes 4.5 - 4.75 s after the foot lands). Lifting off
+         * resets the timer and re-arms the fault. Judging is not affected:
+         * a held pad makes no new presses anyway (pads.c). */
+        int64_t now = esp_timer_get_time();
+        for (int z = 0; z < N_ZONES; z++) {
+            if (!pads_is_pressed(z)) { held_since[z] = 0; reported[z] = false; continue; }
+            if (held_since[z] == 0) {
+                held_since[z] = now;                          /* first seen down */
+            } else if (!reported[z] && now - held_since[z] >= PAD_STUCK_MS * 1000LL) {
+                reported[z] = true;
+                event_t e = { .type = EV_FAULT, .t_ms = now / 1000, .fault = { "PAD_STUCK", z } };
+                post_event(&e);
+            }
+        }
+
+        if (++polls < 1000 / STUCK_POLL_MS) continue;   /* the rest runs once a second */
+        polls = 0;
 
         /* 1. Supervisor: did every task check in this second? Read + clear. */
         EventBits_t b = xEventGroupClearBits(g_alive, ALIVE_ALL);
@@ -117,16 +140,7 @@ void monitor_task(void *arg)
             post_event(&e);
         }
 
-        /* 2. Stuck pad check. */
-        for (int z = 0; z < N_ZONES; z++) {
-            stuck_s[z] = pads_is_pressed(z) ? stuck_s[z] + 1 : 0;
-            if (stuck_s[z] == 3) {
-                event_t e = { .type = EV_FAULT, .fault = { "PAD_STUCK", z } };
-                post_event(&e);
-            }
-        }
-
-        /* 3. Statistics. */
+        /* 2. Statistics. */
         uint32_t avg, max, n;
         judge_take_latency(&avg, &max, &n);
         char buf[160];
@@ -141,7 +155,7 @@ void monitor_task(void *arg)
         post_raw(buf);
         report_cpu();
 
-        /* 4. Board-to-board link: heartbeat out, PEER_LOST after 3 s of silence,
+        /* 3. Board-to-board link: heartbeat out, PEER_LOST after 3 s of silence,
          *    and a "peer" status event (up, good, bad) for the screen. */
         peer_link_tick();
     }

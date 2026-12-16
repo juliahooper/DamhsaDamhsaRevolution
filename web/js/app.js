@@ -1,5 +1,5 @@
 /*
- * app.js - screens and glue: Connect -> 1P/2P -> Song -> Play (count-in, then
+ * app.js - screens and glue: Connect -> 1P/2P -> Song -> How to Play -> Play (count-in, then
  * the dance) -> Results. The board decides everything that is timing or
  * scoring; the page shows it and plays the MP3 so position 0 lands on the
  * board's t0 (DANCE_SPEC section 7).
@@ -79,25 +79,28 @@
       /* A round started while we were decoding: start the music now, joining part-way. */
       const p = this.pending;
       this.pending = null;
-      if (p && this.state === 'ready') this.playAt(p.at, p.rate);
+      if (p && this.state === 'ready') this.playAt(p.at, p.rate, p.from);
     },
 
-    /* Start so that MP3 position 0 plays at performance.now() time `at`. */
-    playAt(at, rate) {
+    /* MP3 position 0 is at performance.now() time `at` (it may be in the past);
+     * play from `from` seconds into the MP3, which is heard at at + from / rate. */
+    playAt(at, rate, from = 0) {
       this.stop(0);
-      if (this.state === 'loading') { this.pending = { at, rate }; return; }
+      if (this.state === 'loading') { this.pending = { at, rate, from }; return; }
       if (this.buf && this.ctx) {
         let when, ts = this.ctx.getOutputTimestamp ? this.ctx.getOutputTimestamp() : null;
         if (ts && ts.performanceTime > 0) when = ts.contextTime + (at - ts.performanceTime) / 1000;
         else when = this.ctx.currentTime + (at - performance.now()) / 1000;
-        let offset = 0;
+        let offset = from;
+        when += from / rate;                                                  /* when `from` plays */
         const nowC = this.ctx.currentTime;
-        if (when < nowC) { offset = (nowC - when) * rate; when = nowC; }   /* late: join part-way */
+        const late = when < nowC;
+        if (late) { offset += (nowC - when) * rate; when = nowC; }            /* late: join part-way */
         this.gain = this.ctx.createGain();
         this.gain.connect(this.ctx.destination);
-        if (offset > 0) {                 /* joining mid-tune (a late start): a quick fade, not a click */
+        if (offset > 0) {                 /* starting mid-file: a quick fade, not a click */
           this.gain.gain.setValueAtTime(0, when);
-          this.gain.gain.linearRampToValueAtTime(1, when + 0.1);
+          this.gain.gain.linearRampToValueAtTime(1, when + (late ? 0.1 : 0.02));
         }
         this.src = this.ctx.createBufferSource();
         this.src.buffer = this.buf;
@@ -107,8 +110,8 @@
       } else if (this.el) {
         const el = this.el;
         el.playbackRate = rate;
-        const wait = at - performance.now();
-        el.currentTime = Math.max(0, -wait / 1000);
+        const wait = at + (from * 1000) / rate - performance.now();
+        el.currentTime = from + Math.max(0, -wait / 1000) * rate;
         this.elTimer = setTimeout(() => el.play(), Math.max(0, wait));
       }
     },
@@ -307,7 +310,7 @@
 
   function show(name) {
     screen = name;
-    ['connect', 'mode', 'song', 'results'].forEach((s) => ($('s-' + s).hidden = s !== name));
+    ['connect', 'mode', 'song', 'howto', 'results'].forEach((s) => ($('s-' + s).hidden = s !== name));
     const stage = name === 'play' || name === 'results';
     body.classList.toggle('stage', stage);
     body.classList.toggle('menu', !stage);
@@ -343,8 +346,16 @@
     const hw = side >= 0 ? highways[side] : null;
 
     switch (m.t) {
+      case 'boot':                        /* the board has just (re)started */
+        links[i].bootReason = m.reset;
+        if (roundRunning(i)) roundLost(i, m.reset);
+        break;
+
       case 'state':
         links[i].boardState = m;
+        /* IDLE mid-dance with no result: the board restarted (stop goes to
+         * RESULTS, never IDLE). Catches it even if the boot line was lost. */
+        if (m.s === 'IDLE' && roundRunning(i)) roundLost(i, links[i].bootReason);
         if (i === 0 && document.activeElement !== $('off')) { $('off').value = m.off; $('off-val').textContent = m.off + ' ms'; }
         break;
 
@@ -355,10 +366,11 @@
         hw.link = links[i];
         hw.onGo(m);                       /* times the count-in bar from t0 */
         ends[i] = null;
+        lost[i] = false;
         if (i === 0) {
           battle = null;
           const at = links[0].devToPerf(m.t0);
-          if (at !== null) audio.playAt(at, (m.speed || 100) / 100);
+          if (at !== null) audio.playAt(at, (m.speed || 100) / 100, (m.from || 0) / 1e6);   /* from count 5 */
         }
         break;
 
@@ -398,7 +410,43 @@
 
       case 'stats': links[i].lastStats = m; break;
       case 'peer':  links[i].lastPeer = m; break;
-      case 'fault': toast(`${links[i].name}: pad fault on square ${m.z} (${m.code})`); break;
+      case 'fault': {
+        /* The board says which fault; the words live here (like POPUP_TEXT). */
+        const who = players === 2 ? `${links[i].name}: ` : '';
+        const lane = DDR.LANES[m.z];
+        toast(m.code === 'PAD_STUCK' && lane ? `${who}${lane.colorName} PAD STUCK. Lift off!` : `${links[i].name}: ${m.code}`);
+        break;
+      }
+    }
+  }
+
+  /* ---------------- when a round ends unexpectedly ----------------
+   * The rule: show real results whenever a board has them, never make one up,
+   * and say clearly when there isn't one.
+   *  - Stop pressed:          the board sends results so far ("why":"stop").
+   *  - Cable pulled:          the board keeps judging; on reconnect we send
+   *                           hello and it sends the result again (game.c).
+   *  - Board restarted:       the round was in its memory and is gone: below.
+   *  - Other board lost:      it plays on solo; the battle is "no contest". */
+  const lost = [false, false];
+  const RESET_WORDS = { TASK_WDT: 'watchdog', INT_WDT: 'watchdog', WDT: 'watchdog', PANIC: 'crash',
+                        BROWNOUT: 'power dip', POWERON: 'power cut', SW: 'software reset' };
+
+  /* Is board i dancing a round that hasn't ended yet? */
+  function roundRunning(i) {
+    return screen === 'play' && sideOf(i) >= 0 && !ends[i] && !lost[i];
+  }
+
+  function roundLost(i, reason) {
+    lost[i] = true;
+    const why = RESET_WORDS[reason] || 'reset';
+    if (i === 0) {                         /* the board the music follows: the round is over */
+      clearTimeout(resultsTimer);
+      audio.stop(300);
+      toast(`${links[0].name} restarted (${why}): that round was lost. Start again when you're ready.`);
+      go('song');
+    } else {                               /* player 2's board: player 1 dances on */
+      toast(`${links[1].name} restarted (${why}): Player 2's round was lost.`);
     }
   }
 
@@ -435,7 +483,8 @@
       $('r-banner').textContent = acc >= 85 ? 'Ar fheabhas!' : acc >= 60 ? 'Go maith!' : 'Lean ort!';
       $('r-score').dataset.count = r ? r.score : 0;
       $('r-tally').innerHTML = tallyHtml(r);
-      $('r-acc').textContent = r ? `Accuracy ${r.acc}%` : '';
+      /* Stopped part-way is fine: the totals and accuracy cover the steps danced. */
+      $('r-acc').textContent = !r ? '' : r.why === 'stop' ? `Stopped early · accuracy ${r.acc}% on the steps danced` : `Accuracy ${r.acc}%`;
     } else {
       const p1 = ends[0], p2 = ends[1];
       /* The board's verdict; if it never came, work it out the same way (battle.c). */
@@ -651,8 +700,10 @@
   $('b-1p').onclick = () => { players = 1; sendAll('mode', { players: 1 }); go('song'); };
   $('b-2p').onclick = () => { players = 2; demoBoard2(true); sendAll('mode', { players: 2 }); go('song'); };
   $('b-back').onclick = () => go('mode');
-  $('b-hub').onclick = () => $('b-start').click();   /* the player's centre button plays */
-  $('b-start').onclick = async () => {
+  $('b-hub').onclick = () => $('b-start').click();   /* the player's centre button = Next */
+  $('b-start').onclick = () => go('howto');          /* pick a dance -> how to play -> start */
+  $('b-howto-back').onclick = () => go('song');
+  $('b-dance').onclick = async () => {
     audio.unlock();
     if (mocks[0]) mocks[0].opts.bot = $('bot').checked;
     const r = await links[0].send('start', { song: 'cooleys' }).catch(() => null);
@@ -731,7 +782,7 @@ peer wire up ${l.lastPeer.up} · good ${l.lastPeer.good} · bad ${l.lastPeer.bad
       if (q.has('bot')) { $('bot').checked = true; mocks[0].opts.bot = true; }
       show(q.get('screen') || 'mode');
       if (q.get('screen') === 'results') { players = q.get('players') === '2' ? 2 : 1; fakeResults(); }
-      if (q.get('screen') === 'play') setTimeout(() => $('b-start').click(), 300);
+      if (q.get('screen') === 'play') setTimeout(() => $('b-dance').click(), 300);
     } else {
       show('connect');
     }

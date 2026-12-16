@@ -16,8 +16,9 @@
 
   /* firmware/main/app.h */
   /* firmware/main/app.h: 140 BPM, one slot = one beat, count 1 after the click bar.
-   * The music plays from the top: MP3 position 0 is START_LEAD_MS after start. */
+   * The music starts PLAY_FROM_US into the MP3 (count 5), START_LEAD_MS after start. */
   const SLOT_US = 428571, ANCHOR_US = 1715000, START_LEAD_MS = 700;
+  const PLAY_FROM_US = ANCHOR_US + 4 * 4 * SLOT_US;     /* app.h: the music starts at count 5 */
   const WIN = [45, 90, 135], PTS = { P: 3, G: 2, O: 1 };
   const STREAK_GREAT = 4, STREAK_BAD = 3, SEVENS_BONUS = 20;
   const CUE_AHEAD_SLOTS = 16;
@@ -70,7 +71,7 @@
       this.offset = 50;
       this.players = 1;
       this.peer = null;
-      this.seenIds = new Set();
+      this.seenIds = new Map();      /* id -> the answer given (null = ok) */
       this.timers = [];
       this.chart = CHART;
       this.lastSlot = this.chart[this.chart.length - 1].slot;
@@ -103,16 +104,23 @@
       const line = text.replace(/\n$/, '');
       const c = DDR.parseLine(line);
       if (!c || !c.id) return;                         /* bad frame: drop, page retries */
-      if (this.seenIds.has(c.id)) { this._emit({ t: 'ack', id: c.id, ok: true }); return; }
-      this.seenIds.add(c.id);
-      if (this.seenIds.size > 64) this.seenIds.delete(this.seenIds.values().next().value);
+      if (this.seenIds.has(c.id)) {                    /* a retry: the same answer again, ok or err */
+        const was = this.seenIds.get(c.id);
+        this._emit(was ? { t: 'ack', id: c.id, ok: false, err: was } : { t: 'ack', id: c.id, ok: true });
+        return;
+      }
       const err = this._handle(c);
+      this.seenIds.set(c.id, err);
+      if (this.seenIds.size > 64) this.seenIds.delete(this.seenIds.keys().next().value);
       this._emit(err ? { t: 'ack', id: c.id, ok: false, err } : { t: 'ack', id: c.id, ok: true });
     }
 
     _handle(c) {
       switch (c.cmd) {
-        case 'hello': this._state(); return null;
+        case 'hello':                                   /* like game.c: resend the result on reconnect */
+          this._state();
+          if (this.state === 'RESULTS' && this.lastEnd) this._emit(Object.assign({ t: 'end' }, this.lastEnd));
+          return null;
         case 'start':
           if (c.song && c.song !== 'cooleys') return 'bad_song';
           if (this.state === 'PLAYING') return 'busy';
@@ -146,7 +154,7 @@
 
     startRound(t0) {
       const leader = t0 === undefined;
-      if (leader) t0 = this.now() + START_LEAD_MS;            /* the music plays from the top */
+      if (leader) t0 = this.now() + START_LEAD_MS - PLAY_FROM_US / 1000;   /* music starts at count 5 */
       this.battle = this.players === 2 && this.peer;
       if (leader && this.battle) this.peer.startRound(t0 + this.bootPerf - this.peer.bootPerf);   /* pstart: same moment, their clock */
       this.t0 = t0;
@@ -160,7 +168,7 @@
       this.theirScore = 0;
       this.mine = this.theirs = null;
       this._state();
-      this._emit({ t: 'go', t0: Math.floor(t0), slot_us: SLOT_US, anchor_us: ANCHOR_US, off: this.offset, speed: 100,
+      this._emit({ t: 'go', t0: Math.floor(t0), from: PLAY_FROM_US, slot_us: SLOT_US, anchor_us: ANCHOR_US, off: this.offset, speed: 100,
                    first: this.chart[0].slot });
       /* like seq_start: tick from the first slot still to come, negative during the click bar */
       this.slot = Math.ceil((this.now() - this.slotMs(0)) / (SLOT_US / 1000));
@@ -274,9 +282,13 @@
       this.timers.forEach(clearTimeout);
       this.timers = [];
       this.state = 'RESULTS';
-      const squares = this.chart.reduce((n, s) => n + ((s.pads & 1) + ((s.pads >> 1) & 1) + ((s.pads >> 2) & 1) + ((s.pads >> 3) & 1)), 0);
+      /* like judge.c on_end: accuracy out of the steps that were due, so a
+       * stopped round counts only the part that was danced */
+      const due = this.tot.p + this.tot.g + this.tot.o + this.tot.m;
       const pts = this.tot.p * 3 + this.tot.g * 2 + this.tot.o;
-      const res = { score: this.score, p: this.tot.p, g: this.tot.g, o: this.tot.o, m: this.tot.m, acc: Math.round((100 * pts) / (3 * squares)) };
+      const res = { score: this.score, p: this.tot.p, g: this.tot.g, o: this.tot.o, m: this.tot.m,
+                    acc: due ? Math.floor((100 * pts) / (3 * due)) : 0, why: stopped ? 'stop' : 'done' };
+      this.lastEnd = res;
       this._emit(Object.assign({ t: 'end' }, res));
       this._state();
       if (stopped) {

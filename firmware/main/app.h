@@ -57,6 +57,8 @@
 
 /* ---------- Pads ---------- */
 #define DEBOUNCE_US        40000   /* pad must be steady for 40 ms before a new press (L6) */
+#define PAD_STUCK_MS        4500   /* held this long = PAD_STUCK fault: "lift off" */
+#define STUCK_POLL_MS        250   /* monitor looks at the pads this often (divides 1000) */
 
 /* ===== Timing (DANCE_SPEC 1, 5). Measured from the MP3: tune here, never in the logic ===== */
 /* Cooley's Reel backing track, exactly 140 BPM. One count = one bar = 4 beats,
@@ -67,11 +69,13 @@
 #define ANCHOR_US         1715000   /* count 1 = band's first downbeat, after the click bar */
 #define OFFSET_MS_DEFAULT      50   /* hearing delay; also settable from the web UI */
 #define SPEED_PCT_DEFAULT     100   /* v1: one level at 100 %. v2: Easy mode        */
-#define START_LEAD_MS         700   /* start -> MP3 position 0: time for the page
-                                       (and the other board) to hear about it. The
-                                       music plays from the top, so count 1 is
-                                       0.7 + 1.715 = 2.4 s after start; the first
-                                       step (count 9) is 16.1 s after start         */
+#define START_LEAD_MS         700   /* start -> music starts playing: time for the
+                                       page (and the other board) to hear about it */
+/* Where in the MP3 the music starts: the "1" of count 5. The band's intro is
+ * 8 bars (counts 1-8); skipping the click bar and the first 4 bars halves the
+ * wait. The steps don't move: they stay on the same notes, in phrase with the
+ * tune. Count 5 plays 0.7 s after start, the first step (count 9) 7.6 s after. */
+#define PLAY_FROM_US  (ANCHOR_US + 4LL * 4 * SLOT_US)   /* 8 572 136 us into the MP3 */
 
 /* ===== Scoring (DANCE_SPEC 4, 5) ===== */
 #define WIN_PERFECT_MS         45
@@ -100,13 +104,15 @@ typedef struct {
     int64_t   t_us;      /* HIT: ISR timestamp. START: T0 = MP3 position 0  */
     uint32_t  slot_us;   /* JQ_START: length of one slot at this speed      */
     int32_t   offset_us; /* JQ_START: hearing delay, added to every step    */
+    bool      stopped;   /* JQ_END: stop was pressed (true) or the song ended */
 } jq_msg_t;
 
 /* One dancer's final result: the judge makes it, the screen and the other board get it. */
 typedef struct {
     uint32_t score;
     uint16_t perfect, good, ok, miss;
-    uint8_t  acc_pct;        /* points earned / points possible */
+    uint8_t  acc_pct;        /* points earned / points possible, over the steps that were due */
+    bool     stopped;        /* stopped early: the totals cover the steps danced so far */
 } round_result_t;
 
 /* ---------- Commands into the game task (host, button, sequencer, judge, PEER) ----------
@@ -138,7 +144,8 @@ typedef struct {
     bool     ok;          /* ACK: false = refused (busy, solo)                         */
     uint8_t  speed_pct;   /* START                                                     */
     bool     no_laptop;   /* START: no music, both boards click and slide the lights   */
-    int32_t  in_us;       /* START on the wire: MP3 position 0 is this long after sending */
+    int32_t  in_us;       /* START on the wire: the music starts playing (at PLAY_FROM_US)
+                             this long after sending                                    */
     int64_t  t0_us;       /* START, sender only: local time of MP3 position 0          */
     uint32_t score;       /* SCORE                                                     */
     round_result_t res;   /* END                                                       */
