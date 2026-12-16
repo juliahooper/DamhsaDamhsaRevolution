@@ -57,6 +57,8 @@
 
 /* ---------- Pads ---------- */
 #define DEBOUNCE_US        40000   /* pad must be steady for 40 ms before a new press (L6) */
+#define PAD_STUCK_MS        4500   /* held this long = PAD_STUCK fault: "lift off" */
+#define STUCK_POLL_MS        250   /* monitor looks at the pads this often (divides 1000) */
 
 /* ===== Timing (DANCE_SPEC 1, 5). Measured from the MP3: tune here, never in the logic ===== */
 /* Cooley's Reel backing track, exactly 140 BPM. One count = one bar = 4 beats,

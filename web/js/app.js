@@ -407,7 +407,13 @@
 
       case 'stats': links[i].lastStats = m; break;
       case 'peer':  links[i].lastPeer = m; break;
-      case 'fault': toast(`${links[i].name}: pad fault on square ${m.z} (${m.code})`); break;
+      case 'fault': {
+        /* The board says which fault; the words live here (like POPUP_TEXT). */
+        const who = players === 2 ? `${links[i].name}: ` : '';
+        const lane = DDR.LANES[m.z];
+        toast(m.code === 'PAD_STUCK' && lane ? `${who}${lane.colorName} PAD STUCK. Lift off!` : `${links[i].name}: ${m.code}`);
+        break;
+      }
     }
   }
 

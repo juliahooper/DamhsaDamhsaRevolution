@@ -21,10 +21,10 @@
 
   /* Lane order on screen = square index from the board (dance.h): LB LF RF RB. */
   const LANES = [
-    { key: 'LB', name: 'Left back',   color: '#3f8cff' },   /* blue   */
-    { key: 'LF', name: 'Left front',  color: '#ff5fb0' },   /* pink   */
-    { key: 'RF', name: 'Right front', color: '#a35cff' },   /* purple */
-    { key: 'RB', name: 'Right back',  color: '#fff04a' },   /* yellow */
+    { key: 'LB', name: 'Left back',   colorName: 'Blue',   color: '#3f8cff' },
+    { key: 'LF', name: 'Left front',  colorName: 'Pink',   color: '#ff5fb0' },
+    { key: 'RF', name: 'Right front', colorName: 'Purple', color: '#a35cff' },
+    { key: 'RB', name: 'Right back',  colorName: 'Yellow', color: '#fff04a' },
   ];
 
   /* The board's judgement letters -> the big stamp. Change the words here. */
