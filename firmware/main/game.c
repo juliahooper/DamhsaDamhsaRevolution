@@ -126,15 +126,15 @@ static void reset_battle(void)
     s_their_score = 0;
 }
 
-/* The result with no laptop: LEDs + a jingle (L13). */
+/* The result with no laptop: strip colour + a jingle (L13). */
 static void show_winner(int w)
 {
     static const tone_t WIN[]  = { {523, 120}, {659, 120}, {784, 120}, {1047, 400} };
     static const tone_t LOSE[] = { {392, 250}, {330, 250}, {262, 500} };
     static const tone_t DRAW[] = { {523, 150}, {0, 80}, {523, 150} };
-    if (w > 0)      { leds_all(LED_PERFECT); buzzer_tune(WIN,  4); }
-    else if (w < 0) { leds_all(LED_CUE);     buzzer_tune(LOSE, 3); }
-    else            { leds_all(LED_GOOD);    buzzer_tune(DRAW, 3); }
+    if (w > 0)      { strip_result(w); buzzer_tune(WIN,  4); }
+    else if (w < 0) { strip_result(w); buzzer_tune(LOSE, 3); }
+    else            { strip_result(w); buzzer_tune(DRAW, 3); }
 }
 
 /* Both results known? Then both boards run the same pure function and agree. */
@@ -180,7 +180,7 @@ static void stop_round(bool tell_peer)
         jq_msg_t m = { .type = JQ_END };
         xQueueSend(g_judge_q, &m, 0);
     } else {
-        leds_all(LED_OFF);                        /* clear any battle result lights */
+        strip_off();                              /* clear any battle result lights */
     }
     if (tell_peer && s_battle != B_OFF) {         /* stop on either board stops both */
         peer_msg_t m = { .type = PM_STOP, .id = next_peer_id() };

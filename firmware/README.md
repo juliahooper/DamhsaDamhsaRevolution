@@ -44,7 +44,7 @@ board A  GPIO35 (RX)      <--- GPIO22 [SCL] (TX)  board B
 When the boards hear each other (`PEER_UP`), pressing start on either board starts
 both: the leader sends T0 (MP3 position 0) and both boards judge against that same
 moment, so one page plays the MP3 once for both. Each board judges its own dancer;
-they swap scores and both show win/lose/draw on the LEDs + a jingle. Pull the cable:
+they swap scores and both show win/lose/draw on the strip (green/red/white) + a jingle. Pull the cable:
 `PEER_LOST` fault, each board carries on solo. Host command `{"cmd":"mode","players":1}`
 forces solo; new events: `peer` (`up`, `good`, `bad`) and `battle` (`me`, `them`, `res`).
 Tune `PEER_RX_FIXED_US` in `app.h` from a logic-analyser capture of both boards' GPIO23.
@@ -61,11 +61,11 @@ cd ../web && python -m http.server 8000     # open http://localhost:8000 in Chro
 | app_main.c | create queues, then tasks | L5, L12 |
 | pads.c | foil pads: pull-up, falling-edge ISR, debounce | L6, L11 |
 | beat_clock.c | gptimer slot ISR -> task notification | L6, L8 |
-| sequencer.c | slot clock, cue LEDs, end of dance (prio 20) | L5, L8 |
+| sequencer.c | slot clock, cue strip, end of dance (prio 20) | L5, L8 |
 | judge.c | matches landings to steps, sevens, active object (prio 18) | L7, L10 |
 | score.c | rating windows, points, streaks: pure, host-tested | L9, L18 |
 | game.c | state machine + commands (prio 14) | L9, L15 |
-| audio_leds.c | LEDC PWM buzzer tones + LEDs (strip driver swaps in here) | L11, L13, L14 |
+| audio_leds.c | LEDC PWM buzzer tones + WS2812B cue strip on RMT (`strip_test/` checks a strip on its own) | L8, L11, L13, L14 |
 | dance.h, dance_reel1.c | the steps and sevens as const data in flash | L4, L9 |
 | protocol.c | line framing, CRC-16, ack/retry | L15 |
 | host_link.c | UART rx/tx tasks on core 0 | L15 |

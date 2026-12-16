@@ -5,7 +5,7 @@
  *
  * KEY IDEA: the time of a step comes from the ISR timestamp, not from when
  * this task gets to run. If the judge runs late, the step is still scored
- * correctly. Lateness only delays the LED flash.
+ * correctly. Lateness only delays the feedback.
  *
  * Rules (DANCE_SPEC 4) live in score.c as pure functions; this file applies
  * them to the chart: which step a landing belongs to, misses, sevens bonus.
@@ -127,7 +127,6 @@ static void on_hit(uint8_t zone, int64_t t_us)
         s_score += points(r);
         e.hit.j = rating_char(r);
         e.hit.dt_ms = best_dt / 1000;                       /* for the engineer panel only */
-        led_set(zone, r == R_PERFECT ? LED_PERFECT : LED_GOOD);
         popup(streak_update(&s_streak, 1), t_us);
     }
     e.hit.score = s_score;

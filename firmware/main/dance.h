@@ -14,11 +14,11 @@
  */
 
 /* The four squares, seen by the dancer facing the front. The index is the
- * position in PAD_PINS / LED_PINS (app.h), so the wiring is unchanged.      */
-enum { PAD_LB = 0,   /* left back,   pink   - pad D2 (IO25), LED IO16 */
-       PAD_LF = 1,   /* left front,  blue   - pad D3 (IO26), LED IO17 */
-       PAD_RF = 2,   /* right front, orange - pad D4 (IO27), LED IO4  */
-       PAD_RB = 3 }; /* right back,  green  - pad D7 (IO13), LED IO5  */
+ * position in PAD_PINS (app.h). Strip colours: SQUARE_RGB in audio_leds.c.  */
+enum { PAD_LB = 0,   /* left back,   pink   - pad D2 (IO25) */
+       PAD_LF = 1,   /* left front,  blue   - pad D3 (IO26) */
+       PAD_RF = 2,   /* right front, orange - pad D4 (IO27) */
+       PAD_RB = 3 }; /* right back,  green  - pad D7 (IO13) */
 #define LB (1 << PAD_LB)       /* masks: which squares a step needs */
 #define LF (1 << PAD_LF)
 #define RF (1 << PAD_RF)
