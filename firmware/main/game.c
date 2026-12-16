@@ -180,21 +180,29 @@ static const char *start_round(int32_t dance)
     return NULL;
 }
 
+/* Stop mid-dance is a normal way to finish (half the dance is fine): the
+ * judge sends the results so far, marked "stopped", and we go to RESULTS just
+ * as at the end of the song. Stop on the results screen clears back to IDLE. */
 static void stop_round(bool tell_peer)
 {
-    if (s_state == ST_PLAYING) {
+    bool was_playing = (s_state == ST_PLAYING);
+    if (was_playing) {
         seq_stop();
-        jq_msg_t m = { .type = JQ_END };
-        xQueueSend(g_judge_q, &m, 0);
+        jq_msg_t m = { .type = JQ_END, .stopped = true };
+        if (xQueueSend(g_judge_q, &m, 0) != pdTRUE) g_drops_rt++;
     } else {
         strip_off();                              /* clear any battle result lights */
     }
-    if (tell_peer && s_battle != B_OFF) {         /* stop on either board stops both */
-        peer_msg_t m = { .type = PM_STOP, .id = next_peer_id() };
-        post_peer(&m);
+    if (s_battle != B_OFF) {
+        if (tell_peer) {                          /* stop on either board stops both */
+            peer_msg_t m = { .type = PM_STOP, .id = next_peer_id() };
+            post_peer(&m);
+        }
+        post_battle("none");                      /* a stopped battle has no winner: say
+                                                     so now, the page needn't wait for one */
     }
     reset_battle();
-    go(ST_IDLE);
+    go(was_playing ? ST_RESULTS : ST_IDLE);
 }
 
 /* Returns NULL on success, or a short error code for the err reply. */

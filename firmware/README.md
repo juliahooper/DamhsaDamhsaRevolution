@@ -49,7 +49,7 @@ A step at slot `s = (count - 1) * 4 + sub` (sub 0..3 = "1", "e", "&", "a") is du
 - Scoring: Perfect <=45 ms (3), Good <=90 ms (2), OK <=135 ms (1), else Miss. `hit` events carry
   `j` (P/G/O/S) and `dt` for the engineer panel; the main screen should not show per-step ratings.
 - `popup` events (`k`: `great`, `bad`, `sevens`): the page owns the words (`POPUP_TEXT`).
-- `end`: `score, p, g, o, m, acc`. Hearing delay: `{"cmd":"set","key":"offset_ms","val":50}`.
+- `end`: `score, p, g, o, m, acc, why` (`why`: `done` = song ended, `stop` = stopped part-way; totals and accuracy cover the steps danced, and stopped rounds are not sent to the leaderboard). Hearing delay: `{"cmd":"set","key":"offset_ms","val":50}`.
 - Every timing and scoring number is in one block in `main/app.h`; the steps are in `main/dance_cooleys.c`.
 - The squares and their colours (screen lanes and cue strip): LB left back = blue, LF left front = pink,
   RF right front = purple, RB right back = yellow (`SQUARE_RGB` in `audio_leds.c`, `LANES` in `web/js/highway.js`).

@@ -100,13 +100,15 @@ typedef struct {
     int64_t   t_us;      /* HIT: ISR timestamp. START: T0 = MP3 position 0  */
     uint32_t  slot_us;   /* JQ_START: length of one slot at this speed      */
     int32_t   offset_us; /* JQ_START: hearing delay, added to every step    */
+    bool      stopped;   /* JQ_END: stop was pressed (true) or the song ended */
 } jq_msg_t;
 
 /* One dancer's final result: the judge makes it, the screen and the other board get it. */
 typedef struct {
     uint32_t score;
     uint16_t perfect, good, ok, miss;
-    uint8_t  acc_pct;        /* points earned / points possible */
+    uint8_t  acc_pct;        /* points earned / points possible, over the steps that were due */
+    bool     stopped;        /* stopped early: the totals cover the steps danced so far */
 } round_result_t;
 
 /* ---------- Commands into the game task (host, button, sequencer, judge, PEER) ----------

@@ -87,9 +87,10 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
         n = snprintf(out, cap, HDR ",\"z\":%u}", H("miss"), e->miss.zone);
         break;
     case EV_END:
-        n = snprintf(out, cap, HDR ",\"score\":%lu,\"p\":%u,\"g\":%u,\"o\":%u,\"m\":%u,\"acc\":%u}", H("end"),
-                     (unsigned long)e->end.score, e->end.perfect, e->end.good, e->end.ok, e->end.miss,
-                     e->end.acc_pct);
+        /* why: "done" = the song ended, "stop" = stopped part-way (totals so far) */
+        n = snprintf(out, cap, HDR ",\"score\":%lu,\"p\":%u,\"g\":%u,\"o\":%u,\"m\":%u,\"acc\":%u,\"why\":\"%s\"}",
+                     H("end"), (unsigned long)e->end.score, e->end.perfect, e->end.good, e->end.ok,
+                     e->end.miss, e->end.acc_pct, e->end.stopped ? "stop" : "done");
         break;
     case EV_FAULT:
         n = snprintf(out, cap, HDR ",\"code\":\"%s\",\"z\":%u}", H("fault"), e->fault.code, e->fault.zone);

@@ -278,9 +278,12 @@
       this.timers.forEach(clearTimeout);
       this.timers = [];
       this.state = 'RESULTS';
-      const squares = this.chart.reduce((n, s) => n + ((s.pads & 1) + ((s.pads >> 1) & 1) + ((s.pads >> 2) & 1) + ((s.pads >> 3) & 1)), 0);
+      /* like judge.c on_end: accuracy out of the steps that were due, so a
+       * stopped round counts only the part that was danced */
+      const due = this.tot.p + this.tot.g + this.tot.o + this.tot.m;
       const pts = this.tot.p * 3 + this.tot.g * 2 + this.tot.o;
-      const res = { score: this.score, p: this.tot.p, g: this.tot.g, o: this.tot.o, m: this.tot.m, acc: Math.round((100 * pts) / (3 * squares)) };
+      const res = { score: this.score, p: this.tot.p, g: this.tot.g, o: this.tot.o, m: this.tot.m,
+                    acc: due ? Math.floor((100 * pts) / (3 * due)) : 0, why: stopped ? 'stop' : 'done' };
       this._emit(Object.assign({ t: 'end' }, res));
       this._state();
       if (stopped) {

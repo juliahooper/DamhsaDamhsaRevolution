@@ -169,8 +169,11 @@ static void test_host_additions(void)
     e = (event_t){ .type = EV_POPUP, .popup = { "sevens" } };
     CHECK(proto_encode_event(&e, 5, out, sizeof out) > 0 && strstr(out, "\"k\":\"sevens\""));
     e = (event_t){ .type = EV_END, .end = { .score = 70, .perfect = 9, .good = 3, .ok = 2, .miss = 1, .acc_pct = 88 } };
-    CHECK(proto_encode_event(&e, 6, out, sizeof out) > 0 && strstr(out, "\"o\":2") && strstr(out, "\"m\":1"));
+    CHECK(proto_encode_event(&e, 6, out, sizeof out) > 0 && strstr(out, "\"o\":2") && strstr(out, "\"m\":1") &&
+          strstr(out, "\"why\":\"done\""));
     printf("   %s", out);
+    e.end.stopped = true;                                          /* stop pressed part-way */
+    CHECK(proto_encode_event(&e, 7, out, sizeof out) > 0 && strstr(out, "\"why\":\"stop\""));
 
     const char *ok_starts[]  = { "{\"cmd\":\"start\",\"id\":5}", "{\"cmd\":\"start\",\"song\":\"cooleys\",\"id\":5}" };
     for (int i = 0; i < 2; i++) {

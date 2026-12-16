@@ -435,7 +435,8 @@
       $('r-banner').textContent = acc >= 85 ? 'Ar fheabhas!' : acc >= 60 ? 'Go maith!' : 'Lean ort!';
       $('r-score').dataset.count = r ? r.score : 0;
       $('r-tally').innerHTML = tallyHtml(r);
-      $('r-acc').textContent = r ? `Accuracy ${r.acc}%` : '';
+      /* Stopped part-way is fine: the totals and accuracy cover the steps danced. */
+      $('r-acc').textContent = !r ? '' : r.why === 'stop' ? `Stopped early · accuracy ${r.acc}% on the steps danced` : `Accuracy ${r.acc}%`;
     } else {
       const p1 = ends[0], p2 = ends[1];
       /* The board's verdict; if it never came, work it out the same way (battle.c). */
