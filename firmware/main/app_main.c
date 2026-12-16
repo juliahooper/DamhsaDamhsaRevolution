@@ -6,7 +6,6 @@
  *  seq    prio 20  <- beat timer ISR     host_rx  prio 7  <- UART
  *  judge  prio 18  <- pad ISR, seq       host_tx  prio 6  -> UART
  *  game   prio 14  <- commands           monitor  prio 3  (1 Hz, watchdog)
- *                                        cloud    prio 2  (optional MQTT)
  *                                        peer_rx  prio 8  <- UART2 (other board)
  *                                        peer_tx  prio 5  -> UART2
  */
@@ -43,9 +42,6 @@ void app_main(void)
     /* Two-player link: core 0 with the other comms, NOT in the watchdog set. */
     xTaskCreatePinnedToCore(peer_rx_task, "peer_rx", 3072, NULL, PRIO_PEER_RX,  NULL, CORE_COMMS);
     xTaskCreatePinnedToCore(peer_tx_task, "peer_tx", 3072, NULL, PRIO_PEER_TX,  NULL, CORE_COMMS);
-#if CLOUD_ENABLED
-    xTaskCreatePinnedToCore(cloud_task,   "cloud",   6144, NULL, PRIO_CLOUD,    NULL, CORE_COMMS);
-#endif
     monitor_start_burners();                            /* idle until "stress" */
     /* app_main returns: its task is deleted, ours keep running (L12). */
 }

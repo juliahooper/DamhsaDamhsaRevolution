@@ -47,13 +47,10 @@
 #define PRIO_HOST_TX    6
 #define PRIO_PEER_TX    5   /* scores to the other board: nothing waits on it */
 #define PRIO_MONITOR    3
-#define PRIO_CLOUD      2
 #define PRIO_BURNER    10   /* stress test only: above comms, below RT      */
 
-#define CLOUD_ENABLED 0    /* 1 = MQTT leaderboard (needs secrets.h) */
-
 #define CORE_RT    1        /* real-time work on core 1 ...                 */
-#define CORE_COMMS 0        /* ... USB, Wi-Fi, MQTT on core 0 (spec stretch) */
+#define CORE_COMMS 0        /* ... USB and UART2 on core 0 */
 
 /* ---------- Pads ---------- */
 #define DEBOUNCE_US        40000   /* pad must be steady for 40 ms before a new press (L6) */
@@ -177,7 +174,7 @@ typedef struct {
 
 typedef enum { ST_IDLE, ST_PLAYING, ST_RESULTS } game_state_t;  /* lead-in is part of PLAYING */
 
-/* Shared snapshot: judge + game write, host/monitor/cloud read. Guarded by a
+/* Shared snapshot: judge + game write, host/monitor read. Guarded by a
  * mutex (priority inheritance, L7). Readers copy it out and let go. */
 typedef struct {
     game_state_t state;
@@ -228,5 +225,3 @@ void host_tx_task(void *arg);
 void peer_rx_task(void *arg);
 void peer_tx_task(void *arg);
 void monitor_task(void *arg);
-void cloud_task(void *arg);
-void cloud_push_result(uint32_t score, uint8_t acc_pct);

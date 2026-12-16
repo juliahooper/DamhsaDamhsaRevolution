@@ -8,8 +8,6 @@ idf.py set-target esp32
 idf.py build flash        # then CLOSE idf.py monitor: the web UI needs the port
 idf.py size               # flash + RAM numbers for the resource slide
 ```
-For the optional MQTT leaderboard: copy `main/secrets.example.h` to `main/secrets.h`,
-fill it in, and set `CLOUD_ENABLED 1` in `main/app.h`.
 
 ## Host test (no board)
 ```
@@ -54,7 +52,7 @@ A step at slot `s = (count - 1) * 4 + sub` (sub 0..3 = "1", "e", "&", "a") is du
 - Scoring: Perfect <=45 ms (3), Good <=90 ms (2), OK <=135 ms (1), else Miss. `hit` events carry
   `j` (P/G/O/S) and `dt` for the engineer panel; the main screen should not show per-step ratings.
 - `popup` events (`k`: `great`, `bad`, `sevens`): the page owns the words (`POPUP_TEXT`).
-- `end`: `score, p, g, o, m, acc, why` (`why`: `done` = song ended, `stop` = stopped part-way; totals and accuracy cover the steps danced, and stopped rounds are not sent to the leaderboard). Hearing delay: `{"cmd":"set","key":"offset_ms","val":50}`.
+- `end`: `score, p, g, o, m, acc, why` (`why`: `done` = song ended, `stop` = stopped part-way; totals and accuracy cover the steps danced). Hearing delay: `{"cmd":"set","key":"offset_ms","val":50}`.
 - Every timing and scoring number is in one block in `main/app.h`; the steps are in `main/dance_cooleys.c`.
 - The squares and their colours (screen lanes and cue strip): LB left back = blue, LF left front = pink,
   RF right front = purple, RB right back = yellow (`SQUARE_RGB` in `audio_leds.c`, `LANES` in `web/js/highway.js`).
@@ -105,4 +103,3 @@ cd ../web && python -m http.server 8000     # open http://localhost:8000 in Chro
 | peer_link.c | UART2 to the other board, ack/retry, heartbeat (prio 8/5, core 0) | L11, L12, L15 |
 | battle.c | who won: pure function, host-tested | L9, L18 |
 | monitor.c | watchdog supervisor, stats, stress test | L2, L8, L12 |
-| cloud.c | optional MQTT leaderboard + ring buffer | L9, L16 |

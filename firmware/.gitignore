@@ -1,6 +1,5 @@
 build/
 sdkconfig
 sdkconfig.old
-main/secrets.h
 
 managed_components/
