@@ -1,11 +1,12 @@
 /*
- * audio_leds.c - the buzzer (LEDC PWM, L11, L13) and the cue strip (RMT, L8).
+ * audio_leds.c - the speaker (LEDC PWM, L11, L13) and the cue strip (RMT, L8).
  *
- * Buzzer: a passive buzzer only makes a sound when you wiggle it. PWM at 50%
- * duty and frequency f plays the note f. Changing f changes the note.
+ * Speaker: a small amplifier module that plays whatever wave we send it. PWM at
+ * 50% duty and frequency f plays the note f. Changing f changes the note.
  * Strip:  WS2812B LEDs on one data wire. A bit is a 1.2 us pulse: short high = 0,
  * long high = 1. The RMT hardware makes the pulses, so no task has to.
  */
+#include <string.h>
 #include "audio_leds.h"
 #include "app.h"
 #include "driver/ledc.h"
@@ -39,7 +40,7 @@ static SemaphoreHandle_t    s_strip_mtx;     /* sequencer and game both draw (L7
 static int64_t              s_strip_sent_us;
 static esp_timer_handle_t s_tune_timer;
 
-/* Every sound is a short tune (feedback tone, battle jingle) played by ONE
+/* Every sound is a short tune (beat click, feedback tone, battle jingle) played by ONE
  * one-shot timer: each time it fires, play the next note and re-arm. Nobody
  * waits, so the judge can start a tone without blocking (DANCE_SPEC 4.4).
  * Judge/game (core 1) start it, the timer task (core 0) steps it -> spinlock (L7). */
@@ -78,10 +79,10 @@ static void strip_init(void)
 
 void audio_leds_init(void)
 {
-    /* Buzzer timer: 8-bit resolution leaves room for any audible frequency
-     * (frequency x 2^resolution must stay <= 80 MHz, L13). */
+    /* Speaker timer: 10 bits covers about 80 Hz to 78 kHz. Fewer bits can't go low
+     * enough: the clock divider runs out (frequency x 2^bits <= 80 MHz, L13). */
     ledc_timer_config_t bt = { .speed_mode = MODE, .timer_num = BUZ_TIMER,
-        .duty_resolution = LEDC_TIMER_8_BIT, .freq_hz = 440, .clk_cfg = LEDC_AUTO_CLK };
+        .duty_resolution = LEDC_TIMER_10_BIT, .freq_hz = 440, .clk_cfg = LEDC_AUTO_CLK };
     ESP_ERROR_CHECK(ledc_timer_config(&bt));
     ledc_channel_config_t bc = { .gpio_num = PIN_BUZZER, .speed_mode = MODE,
         .channel = BUZ_CH, .timer_sel = BUZ_TIMER, .duty = 0 };
@@ -98,8 +99,8 @@ void buzzer_note(uint16_t hz)
     if (hz == 0) {
         ledc_set_duty(MODE, BUZ_CH, 0);                 /* silence */
     } else {
-        ledc_set_freq(MODE, BUZ_TIMER, hz * 4);
-        ledc_set_duty(MODE, BUZ_CH, 128);               /* 50% of 8 bits */
+        ledc_set_freq(MODE, BUZ_TIMER, hz);
+        ledc_set_duty(MODE, BUZ_CH, 512);               /* 50% of 10 bits = loudest */
     }
     ledc_update_duty(MODE, BUZ_CH);                     /* set_duty only stages it (L13) */
 }
@@ -117,31 +118,50 @@ void buzzer_tune(const tone_t *tune, int n)
 /* Streak feedback (DANCE_SPEC 4.3): short, so it never covers the music for long. */
 void buzzer_feedback(bool happy)
 {
-    static const tone_t HAPPY[] = { {784, 70}, {1047, 110} };   /* up: G5 -> C6   */
-    static const tone_t SAD[]   = { {392, 110}, {294, 160} };   /* down: G4 -> D4 */
+    /* Notes around 500-2000 Hz: a speaker this small is faint much below that. */
+    static const tone_t HAPPY[] = { {1568, 70}, {2093, 110} };  /* up: G6 -> C7   */
+    static const tone_t SAD[]   = { {784, 110}, {587, 160} };   /* down: G5 -> D5 */
     buzzer_tune(happy ? HAPPY : SAD, 2);
 }
 
-/* Draw n colours in n equal parts along the strip (n = 0: all off).
+/* One beat of the music when there is no laptop to play it. Never cuts off a
+ * feedback tone: the player needs that more than one click. */
+void buzzer_click(bool accent)
+{
+    static const tone_t HIGH = { 1500, 35 }, LOW = { 1000, 25 };
+    if (esp_timer_is_active(s_tune_timer)) return;
+    buzzer_tune(accent ? &HIGH : &LOW, 1);
+}
+
+/* Every drawing is strip_begin (all LEDs dark), set_px, strip_end.
  * Starting the RMT returns at once; the 1.7 ms of pulses go out in the background.
  * Only two draws back to back (stop, then result) wait for the first to finish. */
-static void strip_draw(const rgb_t *col, int n)
+static bool strip_begin(void)
 {
-    if (!s_strip) return;                               /* not initialised yet */
+    if (!s_strip) return false;                         /* not initialised yet */
     xSemaphoreTake(s_strip_mtx, portMAX_DELAY);
     int64_t wait = s_strip_sent_us + STRIP_FRAME_US + STRIP_LATCH_US - esp_timer_get_time();
     if (s_strip_sent_us && wait > 0) esp_rom_delay_us((uint32_t)wait);
-    if (rmt_tx_wait_all_done(s_strip, 5) == ESP_OK) {   /* s_px is free to change */
-        for (int i = 0; i < STRIP_LEDS; i++) {
-            rgb_t c = { 0, 0, 0 };
-            if (n > 0 && i % STRIP_LIT_EVERY == 0) c = col[i * n / STRIP_LEDS];
-            s_px[i * 3] = c.g; s_px[i * 3 + 1] = c.r; s_px[i * 3 + 2] = c.b;
-        }
-        static const rmt_transmit_config_t tc = { .loop_count = 0 };
-        if (rmt_transmit(s_strip, s_strip_enc, s_px, sizeof s_px, &tc) == ESP_OK)
-            s_strip_sent_us = esp_timer_get_time();
+    if (rmt_tx_wait_all_done(s_strip, 5) != ESP_OK) {   /* s_px is still being sent */
+        xSemaphoreGive(s_strip_mtx);
+        return false;
     }
+    memset(s_px, 0, sizeof s_px);
+    return true;
+}
+
+static void strip_end(void)
+{
+    static const rmt_transmit_config_t tc = { .loop_count = 0 };
+    if (rmt_transmit(s_strip, s_strip_enc, s_px, sizeof s_px, &tc) == ESP_OK)
+        s_strip_sent_us = esp_timer_get_time();
     xSemaphoreGive(s_strip_mtx);
+}
+
+static void set_px(int i, rgb_t c)
+{
+    if (i < 0 || i >= STRIP_LEDS) return;
+    s_px[i * 3] = c.g; s_px[i * 3 + 1] = c.r; s_px[i * 3 + 2] = c.b;
 }
 
 void strip_cue(uint8_t pads)
@@ -149,13 +169,38 @@ void strip_cue(uint8_t pads)
     rgb_t col[N_ZONES];
     int n = 0;
     for (int z = 0; z < N_ZONES; z++) if (pads & (1 << z)) col[n++] = SQUARE_RGB[z];
-    strip_draw(col, n);
+    if (!strip_begin()) return;
+    for (int i = 0; n > 0 && i < STRIP_LEDS; i += STRIP_LIT_EVERY) set_px(i, col[i * n / STRIP_LEDS]);
+    strip_end();
 }
 
-void strip_off(void) { strip_draw(NULL, 0); }
+void strip_notes(const strip_note_t *notes, int n)
+{
+    static const rgb_t LINE = { 5, 5, 5 };              /* faint white: where steps land */
+    if (!strip_begin()) return;
+    for (int i = 0; i < STRIP_LINE_LEDS; i++) set_px(i, LINE);
+    for (int k = n - 1; k >= 0; k--) {                  /* nearest last, so it is on top */
+        rgb_t col[N_ZONES];
+        int nc = 0;
+        for (int z = 0; z < N_ZONES; z++) if (notes[k].pads & (1 << z)) col[nc++] = SQUARE_RGB[z];
+        if (nc == 0) continue;
+        bool land = notes[k].at <= 0;
+        int from = land ? 0 : notes[k].at, len = land ? STRIP_LINE_LEDS : STRIP_NOTE_LEDS;
+        for (int i = 0; i < len; i++) {
+            rgb_t c = col[i % nc];
+            if (land) { c.r *= 3; c.g *= 3; c.b *= 3; } /* the flash: SQUARE_RGB is at most 64 */
+            set_px(from + i, c);
+        }
+    }
+    strip_end();
+}
+
+void strip_off(void) { if (strip_begin()) strip_end(); }
 
 void strip_result(int w)
 {
     static const rgb_t WIN = { 0, 64, 0 }, LOSE = { 64, 0, 0 }, DRAW = { 32, 32, 32 };
-    strip_draw(w > 0 ? &WIN : w < 0 ? &LOSE : &DRAW, 1);
+    if (!strip_begin()) return;
+    for (int i = 0; i < STRIP_LEDS; i += STRIP_LIT_EVERY) set_px(i, w > 0 ? WIN : w < 0 ? LOSE : DRAW);
+    strip_end();
 }

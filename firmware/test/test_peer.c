@@ -39,10 +39,10 @@ static void test_round_trips(void)
     puts("-- every peer message survives encode -> decode");
     peer_msg_t in, out;
 
-    in = (peer_msg_t){ .type = PM_START, .id = 812, .speed_pct = 100, .in_us = 994771 };
+    in = (peer_msg_t){ .type = PM_START, .id = 812, .speed_pct = 100, .no_laptop = true, .in_us = 994771 };
     printf("   %s\n", frame(&in));
     CHECK(proto_decode_peer(frame(&in), &out) == PROTO_OK);
-    CHECK(out.type == PM_START && out.id == 812 && out.speed_pct == 100 && out.in_us == 994771);
+    CHECK(out.type == PM_START && out.id == 812 && out.speed_pct == 100 && out.no_laptop && out.in_us == 994771);
 
     in = (peer_msg_t){ .type = PM_ACK, .id = 812, .ok = true };
     CHECK(proto_decode_peer(frame(&in), &out) == PROTO_OK && out.type == PM_ACK && out.id == 812 && out.ok);

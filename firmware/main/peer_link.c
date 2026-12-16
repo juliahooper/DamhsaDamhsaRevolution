@@ -62,6 +62,7 @@ static void on_message(const peer_msg_t *m, int64_t t_rx_us, size_t frame_len)
         int64_t wire_us = (int64_t)frame_len * 10 * 1000000 / PEER_BAUD;
         c.type = CMD_PEER_START;
         c.start.speed_pct = m->speed_pct;
+        c.start.no_laptop = m->no_laptop;
         c.start.t0_us = t_rx_us + m->in_us - wire_us - PEER_RX_FIXED_US;
         break;
     }
