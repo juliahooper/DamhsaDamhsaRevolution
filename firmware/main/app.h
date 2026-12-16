@@ -17,7 +17,9 @@
 #define N_ZONES        4
 /* Zone = square index 0..3 (LB, LF, RF, RB): see dance.h for the names and colours. */
 #define PAD_PINS       { 25, 26, 27, 13 }          /* [D2 D3 D4 D7] foil pads, pull-up */
-#define LED_PINS       { 16, 17, 4, 5 }            /* [DI LRCK DO D8] LEDs via 220R */
+#define PIN_STRIP      16                          /* [DI]   WS2812B cue strip, data via 220R */
+#define STRIP_LEDS     60                          /* longest piece we use. A shorter strip is fine */
+#define STRIP_LIT_EVERY 3                          /* light every 3rd LED: keeps USB power low */
 #define PIN_BUZZER     14                          /* [BCLK] passive buzzer, LEDC PWM */
 #define PIN_BUTTON     21                          /* [SDA]  kit push button = start/stop */
 #define PIN_HEARTBEAT  2                           /* [D9] on-board LED */
@@ -31,7 +33,7 @@
 
 /* ---------- Task priorities (higher number = more urgent, L5) ----------
  * Deadline-monotonic: shortest deadline gets the highest priority (L8). */
-#define PRIO_SEQ       20   /* slot clock + cue LEDs, deadline 2 ms         */
+#define PRIO_SEQ       20   /* slot clock + cue strip, deadline 2 ms        */
 #define PRIO_JUDGE     18   /* score a step, deadline 10 ms (feels instant) */
 #define PRIO_GAME      14   /* commands + state machine, deadline 50 ms     */
 #define PRIO_PEER_RX    8   /* soft real-time from here down. Above host_rx:
@@ -52,18 +54,19 @@
 #define DEBOUNCE_US        40000   /* pad must be steady for 40 ms before a new press (L6) */
 
 /* ===== Timing (DANCE_SPEC 1, 5). Measured from the MP3: tune here, never in the logic ===== */
-#define SLOT_US            263150   /* one 1 / e / & / a slot                       */
-#define ANCHOR_US          121600   /* count 1 in the MP3                           */
+/* Cooley's Reel backing track, exactly 140 BPM. One count = one bar = 4 beats,
+ * so one slot ("1", "e", "&", "a") is one beat: 60 / 140 s. The MP3 opens with
+ * a one-bar click count-in (0.000, 0.429, 0.858, 1.286 s); count 1 is the
+ * band's first downbeat, the bar after the clicks. */
+#define SLOT_US            428571   /* one 1 / e / & / a slot = one beat at 140 BPM */
+#define ANCHOR_US         1715000   /* count 1 = band's first downbeat, after the click bar */
 #define OFFSET_MS_DEFAULT      50   /* hearing delay; also settable from the web UI */
 #define SPEED_PCT_DEFAULT     100   /* v1: one level at 100 %. v2: Easy mode        */
-#define START_LEAD_MS         700   /* start -> the music starts: time for the page
-                                       (and the other board) to hear about it        */
-#define START_COUNT            13   /* the music starts just before this count, so the
-                                       count-in is "5 6 7 8" and the first step (count
-                                       17) is 0.7 + 0.12 + 4 x 1.05 = 5.0 s after start.
-                                       T0 (MP3 position 0)
-                                       is then in the past; everything still times
-                                       from T0, and the page joins the MP3 part-way  */
+#define START_LEAD_MS         700   /* start -> MP3 position 0: time for the page
+                                       (and the other board) to hear about it. The
+                                       music plays from the top, so count 1 is
+                                       0.7 + 1.715 = 2.4 s after start; the first
+                                       step (count 9) is 16.1 s after start         */
 
 /* ===== Scoring (DANCE_SPEC 4, 5) ===== */
 #define WIN_PERFECT_MS         45
@@ -144,7 +147,7 @@ typedef struct {
     union {
         struct { uint16_t id; bool ok; const char *err; } ack;
         struct { uint8_t state, speed_pct; int16_t offset_ms; uint8_t players; } state;
-        struct { int16_t n; } beat;
+        struct { int16_t n; uint8_t b; } beat;   /* count n, beat b (0 = "1" .. 3 = "a") */
         struct { uint8_t mask; uint32_t due_ms; } cue;
         struct { uint8_t zone; char j; int16_t dt_ms; uint32_t score; } hit;  /* j: P G O S */
         struct { uint8_t zone; } miss;
@@ -152,7 +155,8 @@ typedef struct {
         struct { const char *code; uint8_t zone; } fault;
         struct { bool up; uint32_t good, bad; } peer;            /* link status   */
         struct { uint32_t me, them; const char *res; } battle;   /* live/win/lose/draw/none */
-        struct { int32_t t0_ms; uint32_t slot_us;   /* t0 < 0 if we start just after boot */ uint8_t speed_pct; int16_t offset_ms; } go;  /* MP3 pos 0 */
+        struct { int32_t t0_ms; uint32_t slot_us;   /* t0 = MP3 pos 0, in device ms */
+                 uint8_t speed_pct; int16_t offset_ms; uint16_t first; } go;   /* first: slot of the first step */
         struct { const char *kind; } popup;                      /* great / bad / sevens   */
         char raw[160];                                 /* pre-built JSON (stats) */
     };

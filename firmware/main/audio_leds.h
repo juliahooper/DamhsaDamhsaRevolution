@@ -1,14 +1,14 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
-/* Outputs: passive buzzer + 4 square LEDs, all on the LEDC PWM peripheral (L13).
- * Everything else only calls led_set()/leds_all(), so the WS2812B strip can
- * replace the 4 LEDs later by changing this driver alone (L14 layering). */
+/* Outputs: passive buzzer (LEDC PWM, L13) + the WS2812B cue strip (RMT).
+ * The rest of the game says WHAT to show; only this driver knows how (L14). */
 void audio_leds_init(void);
 void buzzer_note(uint16_t hz);           /* 0 = silence */
-typedef enum { LED_OFF = 0, LED_CUE, LED_GOOD, LED_PERFECT } led_level_t;
-void led_set(int zone, led_level_t level);
-void leds_all(led_level_t level);
+void strip_cue(uint8_t pads);            /* squares to step on next (bit mask). 0 = dark.
+                                            Two squares: half the strip each */
+void strip_result(int w);                /* battle: >0 win green, <0 lose red, 0 draw white */
+void strip_off(void);
 /* A short tune (battle result). hz 0 = rest. Plays in the background from a timer. */
 typedef struct { uint16_t hz, ms; } tone_t;
 void buzzer_tune(const tone_t *tune, int n);

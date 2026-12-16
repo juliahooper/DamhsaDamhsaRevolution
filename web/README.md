@@ -5,7 +5,7 @@ board's judgements. The board does all the timing and scoring: the page only sho
 
 ## Run it
 
-1. Put the song at `web/audio/reel1.mp3`.
+1. The song is `web/audio/cooleys.mp3` (Cooley's Reel backing track, 140 BPM).
 2. From the `web` folder, start a small local server:
    ```
    python -m http.server 8000
@@ -17,7 +17,11 @@ picture trimming are less reliable. Use the server.
 
 ## Screens
 
-Connect → Who's dancing? (1P / 2P) → Pick a dance → Play (counts 1–16, then the steps) → Results.
+Connect → Who's dancing? (1P / 2P) → Pick a dance → Play (8 bars of music, then "5, 6, 7, 8" on
+the bar before the first step, "Damhsa!" and the dance, counts 9-40) → Results.
+
+Lane colours, left to right: blue (left back), pink (left front), purple (right front),
+yellow (right back). They are `LANES` in `js/highway.js`; the board's LED strip matches them.
 
 - **Connect board** asks for the USB port, then talks to the board at 115200 baud.
 - **Play demo** uses pretend boards (`js/mock-board.js`). They follow the same rules as the firmware,
@@ -29,7 +33,7 @@ Connect → Who's dancing? (1P / 2P) → Pick a dance → Play (counts 1–16, t
 - **Esc** during a dance sends `stop`.
 
 Handy links for testing: `?demo`, `?demo&screen=play&bot`, `?demo&screen=play&bot&players=2`,
-and add `&eng` to open the engineer panel, or `&long` for a longer pretend chart.
+and add `&eng` to open the engineer panel.
 
 ## Files
 

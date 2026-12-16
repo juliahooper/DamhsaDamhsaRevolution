@@ -1,6 +1,6 @@
 /* Host test for the two-player link, no board needed (L15, L18).
  * Run from firmware/:
- *   gcc -Wall -Itest/stub -Imain test/test_peer.c main/protocol.c main/dance_reel1.c main/battle.c -o tp && ./tp
+ *   gcc -Wall -Itest/stub -Imain test/test_peer.c main/protocol.c main/dance_cooleys.c main/battle.c -o tp && ./tp
  * Prints one line per check and "ALL PASS" at the end; exit code = number of failures. */
 #include <stdio.h>
 #include <string.h>
@@ -155,21 +155,24 @@ static void test_host_additions(void)
     CHECK(proto_encode_event(&e, 2, out, sizeof out) > 0 && strstr(out, "\"up\":1"));
     e = (event_t){ .type = EV_STATE, .state = { .state = 1, .speed_pct = 100, .offset_ms = 50, .players = 2 } };
     CHECK(proto_encode_event(&e, 3, out, sizeof out) > 0 && strstr(out, "\"pl\":2") &&
-          strstr(out, "\"song\":\"reel1\"") && strstr(out, "\"off\":50"));
+          strstr(out, "\"song\":\"cooleys\"") && strstr(out, "\"off\":50"));
 
-    puts("-- dance messages: go, popup, end, start");
-    e = (event_t){ .type = EV_GO, .t_ms = 1000, .go = { .t0_ms = 2000, .slot_us = 263150,
-                                                       .speed_pct = 100, .offset_ms = 50 } };
+    puts("-- dance messages: go, beat, popup, end, start");
+    e = (event_t){ .type = EV_GO, .t_ms = 1000, .go = { .t0_ms = 2000, .slot_us = 428571,
+                                                       .speed_pct = 100, .offset_ms = 50, .first = 0 } };
     CHECK(proto_encode_event(&e, 4, out, sizeof out) > 0 && strstr(out, "\"t0\":2000") &&
-          strstr(out, "\"slot_us\":263150") && strstr(out, "\"anchor_us\":121600"));
+          strstr(out, "\"slot_us\":428571") && strstr(out, "\"anchor_us\":1715000") &&
+          strstr(out, "\"first\":0"));
     printf("   %s", out);
+    e = (event_t){ .type = EV_BEAT, .t_ms = 3715, .beat = { .n = 1, .b = 2 } };   /* count 1, "&" */
+    CHECK(proto_encode_event(&e, 4, out, sizeof out) > 0 && strstr(out, "\"n\":1,\"b\":2"));
     e = (event_t){ .type = EV_POPUP, .popup = { "sevens" } };
     CHECK(proto_encode_event(&e, 5, out, sizeof out) > 0 && strstr(out, "\"k\":\"sevens\""));
     e = (event_t){ .type = EV_END, .end = { .score = 70, .perfect = 9, .good = 3, .ok = 2, .miss = 1, .acc_pct = 88 } };
     CHECK(proto_encode_event(&e, 6, out, sizeof out) > 0 && strstr(out, "\"o\":2") && strstr(out, "\"m\":1"));
     printf("   %s", out);
 
-    const char *ok_starts[]  = { "{\"cmd\":\"start\",\"id\":5}", "{\"cmd\":\"start\",\"song\":\"reel1\",\"id\":5}" };
+    const char *ok_starts[]  = { "{\"cmd\":\"start\",\"id\":5}", "{\"cmd\":\"start\",\"song\":\"cooleys\",\"id\":5}" };
     for (int i = 0; i < 2; i++) {
         snprintf(line, sizeof line, "%s*%04X", ok_starts[i], crc16_ccitt((const uint8_t *)ok_starts[i], strlen(ok_starts[i])));
         CHECK(proto_decode_cmd(line, &c) == PROTO_OK && c.type == CMD_START && c.arg == 0);

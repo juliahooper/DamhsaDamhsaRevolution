@@ -75,7 +75,8 @@ static void begin_dance(int64_t t0_us, uint8_t speed_pct)
     seq_start(&g_dance, t0_us, slot_us, s_offset_ms);
     event_t e = { .type = EV_GO, .t_ms = now_ms(),
                   .go = { .t0_ms = (int32_t)(t0_us / 1000), .slot_us = slot_us,
-                          .speed_pct = speed_pct, .offset_ms = s_offset_ms } };
+                          .speed_pct = speed_pct, .offset_ms = s_offset_ms,
+                          .first = g_dance.n_steps ? g_dance.chart[0].slot : 0 } };
     post_event(&e);
 }
 
@@ -126,15 +127,15 @@ static void reset_battle(void)
     s_their_score = 0;
 }
 
-/* The result with no laptop: LEDs + a jingle (L13). */
+/* The result with no laptop: strip colour + a jingle (L13). */
 static void show_winner(int w)
 {
     static const tone_t WIN[]  = { {523, 120}, {659, 120}, {784, 120}, {1047, 400} };
     static const tone_t LOSE[] = { {392, 250}, {330, 250}, {262, 500} };
     static const tone_t DRAW[] = { {523, 150}, {0, 80}, {523, 150} };
-    if (w > 0)      { leds_all(LED_PERFECT); buzzer_tune(WIN,  4); }
-    else if (w < 0) { leds_all(LED_CUE);     buzzer_tune(LOSE, 3); }
-    else            { leds_all(LED_GOOD);    buzzer_tune(DRAW, 3); }
+    if (w > 0)      { strip_result(w); buzzer_tune(WIN,  4); }
+    else if (w < 0) { strip_result(w); buzzer_tune(LOSE, 3); }
+    else            { strip_result(w); buzzer_tune(DRAW, 3); }
 }
 
 /* Both results known? Then both boards run the same pure function and agree. */
@@ -155,12 +156,11 @@ static const char *start_round(int32_t dance)
     if (dance != 0) return "bad_song";            /* v1 has one dance */
     reset_battle();
 
-    /* The music starts START_LEAD_MS from now (L8: a deadline we chose), at
-     * START_COUNT, not at the top of the MP3: a 16-count intro was too long a wait.
-     * T0 = MP3 position 0 is therefore in the past; the sequencer joins at the
-     * next slot. The first step (count 17) is 5 s away: plenty of slack. */
-    int64_t t0 = esp_timer_get_time() + START_LEAD_MS * 1000LL
-               - count_skip_us(START_COUNT, slot_us_at(SLOT_US, s_speed_pct));
+    /* The music starts from the top START_LEAD_MS from now (L8: a deadline we
+     * chose). The MP3 opens with the click bar the dancer counts in on, so
+     * nothing is skipped: T0 = MP3 position 0 is START_LEAD_MS ahead, and the
+     * first step (count 1) is 0.7 + 1.715 = 2.4 s away. */
+    int64_t t0 = esp_timer_get_time() + START_LEAD_MS * 1000LL;
     if (s_players == 2 && peer_is_up()) {
         /* We lead this round: the other board uses the same T0. */
         s_start_id = next_peer_id();
@@ -180,7 +180,7 @@ static void stop_round(bool tell_peer)
         jq_msg_t m = { .type = JQ_END };
         xQueueSend(g_judge_q, &m, 0);
     } else {
-        leds_all(LED_OFF);                        /* clear any battle result lights */
+        strip_off();                              /* clear any battle result lights */
     }
     if (tell_peer && s_battle != B_OFF) {         /* stop on either board stops both */
         peer_msg_t m = { .type = PM_STOP, .id = next_peer_id() };

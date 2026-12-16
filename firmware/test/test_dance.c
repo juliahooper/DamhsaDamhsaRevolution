@@ -1,6 +1,6 @@
 /* Host test for the dance timing and scoring rules, no board needed (L18).
  * Run from firmware/:
- *   gcc -Wall -Itest/stub -Imain test/test_dance.c main/dance_reel1.c main/score.c -o td && ./td
+ *   gcc -Wall -Itest/stub -Imain test/test_dance.c main/dance_cooleys.c main/score.c -o td && ./td
  * Prints one line per check and "ALL PASS" at the end; exit code = number of failures. */
 #include <stdio.h>
 #include <string.h>
@@ -17,25 +17,23 @@ static int fails;
 #define SLOT(count, sub)  (((count) - 1) * 4 + (sub))
 #define T(slot)           slot_time_us((slot), ANCHOR_US, SLOT_US)
 
+#define MP3_LEN_US 276000000LL   /* cooleys.mp3 is 276.0 s long */
+
 static void test_timing(void)
 {
-    puts("-- timing: the spec's example table (DANCE_SPEC 1), exact in microseconds");
-    CHECK(SLOT(1, 0) == 0  && T(SLOT(1, 0))  ==   121600);   /* count 1  "1": 0.1216 s  */
-    CHECK(SLOT(17, 0) == 64 && T(SLOT(17, 0)) == 16963200);  /* count 17 "1": 16.9632 s */
-    CHECK(SLOT(17, 1) == 65 && T(SLOT(17, 1)) == 17226350);  /* count 17 "e": 17.2264 s */
-    CHECK(SLOT(17, 2) == 66 && T(SLOT(17, 2)) == 17489500);  /* count 17 "&": 17.4895 s */
-    CHECK(SLOT(18, 0) == 68 && T(SLOT(18, 0)) == 18015800);  /* count 18 "1": 18.0158 s */
-    CHECK(SLOT(25, 0) == 96 && T(SLOT(25, 0)) == 25384000);  /* count 25 "1": 25.3840 s */
-    /* The last whole slot of the 382.9 s track (slot 1454) must not overflow. */
-    CHECK(T(1454) == 382741700);
+    puts("-- timing: Cooley's Reel at 140 BPM, one slot = one beat, exact in microseconds");
+    CHECK(SLOT(1, 0) == 0   && T(SLOT(1, 0))  ==  1715000);   /* count 1  "1": 1.715 s    */
+    CHECK(SLOT(1, 1) == 1   && T(SLOT(1, 1))  ==  2143571);   /* count 1  "e": 2.1436 s   */
+    CHECK(SLOT(2, 0) == 4   && T(SLOT(2, 0))  ==  3429284);   /* count 2  "1": 3.4293 s   */
+    CHECK(SLOT(17, 0) == 64 && T(SLOT(17, 0)) == 29143544);   /* count 17 "1": 29.1435 s  */
+    CHECK(SLOT(17, 2) == 66 && T(SLOT(17, 2)) == 30000686);   /* count 17 "&": 30.0007 s  */
+    CHECK(SLOT(25, 0) == 96 && T(SLOT(25, 0)) == 42857816);   /* count 25 "1": 42.8578 s  */
+    /* The last whole slot of the 276.0 s track (slot 639) must not overflow. */
+    CHECK(T(639) == 275571869 && T(639) < MP3_LEN_US && T(640) > MP3_LEN_US);
 
     puts("-- speed (spec 6): slot length scales, v1 is 100 %");
-    CHECK(slot_us_at(SLOT_US, 100) == 263150);
-    CHECK(slot_us_at(SLOT_US, 50)  == 526300);
-    /* the music starts at count 13: 12 counts (48 slots) into the MP3 */
-    CHECK(count_skip_us(13, SLOT_US) == 12631200);
-    CHECK(count_skip_us(9, SLOT_US) == 8420800);
-    CHECK(count_skip_us(1, SLOT_US) == 0);
+    CHECK(slot_us_at(SLOT_US, 100) == 428571);
+    CHECK(slot_us_at(SLOT_US, 50)  == 857142);
 }
 
 static void test_chart(void)
@@ -51,16 +49,27 @@ static void test_chart(void)
     CHECK(sorted);
     CHECK(pads_ok);
     CHECK(d->n_steps <= DANCE_MAX_STEPS);
-    CHECK(d->chart[0].slot == SLOT(17, 0) && d->chart[0].pads == RF);   /* first step: count 17 */
-    printf("   %s: %u steps, last at slot %u (count %u)\n", d->id, d->n_steps,
-           d->chart[d->n_steps - 1].slot, d->chart[d->n_steps - 1].slot / 4 + 1);
+    CHECK(d->chart[0].slot == SLOT(9, 0) && d->chart[0].pads == RF);    /* first step: count 9 */
+    CHECK(d->n_steps == 100 && d->chart[d->n_steps - 1].slot == SLOT(40, 2));   /* counts 9-40 */
+    CHECK(strcmp(d->id, "cooleys") == 0);
+
+    /* Every step is in the music: on or after count 1 (the band's first bar)
+     * and before the end of the MP3, and so is the end of the dance, 1 count
+     * after the last step. */
+    uint16_t last = d->chart[d->n_steps - 1].slot;
+    CHECK(T(d->chart[0].slot) >= ANCHOR_US);
+    CHECK(T(last) <= MP3_LEN_US);
+    CHECK(T(last + 4) <= MP3_LEN_US);
+    printf("   %s: %u steps, last at slot %u (count %u, %.3f s); dance ends at %.3f s of %.1f s\n",
+           d->id, d->n_steps, last, last / 4 + 1, T(last) / 1e6, T(last + 4) / 1e6, MP3_LEN_US / 1e6);
 
     int segs_ok = 1;
     for (int g = 0; g < d->n_segments; g++)
         if (d->segments[g].first > d->segments[g].last || d->segments[g].bonus != SEVENS_BONUS) segs_ok = 0;
     CHECK(d->n_segments == 2 && segs_ok);
-    CHECK(d->segments[0].first == SLOT(25, 0) && d->segments[0].last == SLOT(26, 2));
-    CHECK(d->segments[1].first == SLOT(29, 0) && d->segments[1].last == SLOT(30, 2));
+    CHECK(d->segments[0].first == SLOT(17, 0) && d->segments[0].last == SLOT(18, 2));
+    CHECK(d->segments[1].first == SLOT(21, 0) && d->segments[1].last == SLOT(22, 2));
+    CHECK(T(d->segments[1].last) <= MP3_LEN_US);
 }
 
 static void test_rating(void)
