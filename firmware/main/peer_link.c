@@ -84,9 +84,12 @@ static void on_message(const peer_msg_t *m, int64_t t_rx_us, size_t frame_len)
     if (xQueueSend(g_cmd_q, &c, 0) != pdTRUE) g_peer_bad++;
 }
 
+/* peer_rx (prio 8, core 0): bytes from the other board -> frames -> cmd_t on
+ * g_cmd_q. Every good frame also counts as a heartbeat. */
 void peer_rx_task(void *arg)
 {
-    uart_config_t cfg = {
+    (void)arg;
+    uart_config_t uart_cfg = {
         .baud_rate = PEER_BAUD, .data_bits = UART_DATA_8_BITS,
         .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1,
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT,
@@ -94,7 +97,7 @@ void peer_rx_task(void *arg)
     /* 1 KB rx buffer. tx buffer 0: uart_write_bytes puts a frame straight into
      * the 128-byte hardware FIFO, so it starts leaving at once (timing, below). */
     ESP_ERROR_CHECK(uart_driver_install(UART, 1024, 0, 0, NULL, 0));
-    ESP_ERROR_CHECK(uart_param_config(UART, &cfg));
+    ESP_ERROR_CHECK(uart_param_config(UART, &uart_cfg));
     /* GPIO matrix: UART2 can be routed to (almost) any pin (L11). */
     ESP_ERROR_CHECK(uart_set_pin(UART, PIN_PEER_TX, PIN_PEER_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
     /* Wake us 1 byte-time after the line goes quiet (default 10): a smaller,
@@ -102,27 +105,30 @@ void peer_rx_task(void *arg)
     ESP_ERROR_CHECK(uart_set_rx_timeout(UART, 1));
     xEventGroupSetBits(g_alive, PEER_READY);          /* peer_tx may start now (L12) */
 
-    static line_rx_t lr;                              /* framing state (protocol.c) */
-    uint8_t buf[64];
+    static line_rx_t frame_rx;                        /* framing state (protocol.c) */
+    uint8_t rx_bytes[64];
     for (;;) {
         /* Block for 1 byte, then take whatever else is waiting (same as host_rx). */
-        int n = uart_read_bytes(UART, buf, 1, portMAX_DELAY);
-        size_t more = 0;
-        uart_get_buffered_data_len(UART, &more);
-        if (more) n += uart_read_bytes(UART, buf + 1, more < sizeof buf - 1 ? more : sizeof buf - 1, 0);
-        int64_t t_rx = esp_timer_get_time();          /* when these bytes reached us */
+        int n_bytes = uart_read_bytes(UART, rx_bytes, 1, portMAX_DELAY);
+        size_t n_waiting = 0;
+        uart_get_buffered_data_len(UART, &n_waiting);
+        if (n_waiting) {
+            size_t room = sizeof rx_bytes - 1;
+            n_bytes += uart_read_bytes(UART, rx_bytes + 1, n_waiting < room ? n_waiting : room, 0);
+        }
+        int64_t t_rx_us = esp_timer_get_time();       /* when these bytes reached us */
 
-        for (int i = 0; i < n; i++) {
-            line_result_t lres = line_rx_push(&lr, buf[i]);
-            if (lres == LINE_NONE) continue;          /* still inside a frame */
-            peer_msg_t m;
-            if (lres == LINE_TOO_LONG || proto_decode_peer(lr.buf, &m) != PROTO_OK) {
+        for (int i = 0; i < n_bytes; i++) {
+            line_result_t frame_status = line_rx_push(&frame_rx, rx_bytes[i]);
+            if (frame_status == LINE_NONE) continue;  /* still inside a frame */
+            peer_msg_t msg;
+            if (frame_status == LINE_TOO_LONG || proto_decode_peer(frame_rx.buf, &msg) != PROTO_OK) {
                 g_peer_bad++;                         /* noise, a floating pin, a bad frame */
                 continue;
             }
             g_peer_good++;
             heard_from_peer();
-            on_message(&m, t_rx, strlen(lr.buf) + 1); /* +1: the '\n' was on the wire too */
+            on_message(&msg, t_rx_us, strlen(frame_rx.buf) + 1);   /* +1: the '\n' was on the wire too */
         }
     }
 }
@@ -130,26 +136,30 @@ void peer_rx_task(void *arg)
 /* Encode and write one frame. Returns false if it is not worth sending. */
 static bool send_frame(peer_msg_t *m)
 {
-    static char out[PROTO_LINE_MAX];
+    static char line_out[PROTO_LINE_MAX];
     if (m->type == PM_START) {
         /* Send the start time as "in X us", measured just before the first byte
          * leaves, so how long the message waited on THIS board doesn't matter.
          * Wait for the line to be idle first so our frame isn't behind another. */
         uart_wait_tx_done(UART, pdMS_TO_TICKS(20));
-        int64_t in = m->t0_us + PLAY_FROM_US - esp_timer_get_time();  /* until the music starts */
-        if (in < 5000) return false;                  /* too late to sync: give up */
-        m->in_us = in;
+        int64_t until_music_us = m->t0_us + PLAY_FROM_US - esp_timer_get_time();
+        if (until_music_us < 5000) return false;      /* too late to sync: give up */
+        m->in_us = until_music_us;
     }
-    size_t n = proto_encode_peer(m, out, sizeof out);
-    if (n) uart_write_bytes(UART, out, n);
-    return n > 0;
+    size_t line_len = proto_encode_peer(m, line_out, sizeof line_out);
+    if (line_len) uart_write_bytes(UART, line_out, line_len);
+    return line_len > 0;
 }
 
+/* peer_tx (prio 5, core 0): sends g_peer_q to the other board. Keeps ONE
+ * frame that needs an ack and resends it every PEER_RETRY_MS until acked or
+ * PEER_RETRIES runs out (stop-and-wait, L15). */
 void peer_tx_task(void *arg)
 {
+    (void)arg;
     peer_msg_t m, pending;          /* pending = a frame waiting for its ack (L15) */
     bool have_pending = false;
-    int tries = 0;
+    int resends = 0;
     TickType_t next_retry = 0;
 
     xEventGroupWaitBits(g_alive, PEER_READY, pdFALSE, pdTRUE, portMAX_DELAY);  /* L12 */
@@ -165,7 +175,7 @@ void peer_tx_task(void *arg)
             if (sent && m.id && m.type != PM_ACK) {   /* needs an ack: keep a copy */
                 pending = m;                          /* one slot: the newest wins */
                 have_pending = true;
-                tries = 0;
+                resends = 0;
                 next_retry = xTaskGetTickCount() + pdMS_TO_TICKS(PEER_RETRY_MS);
             }
         }
@@ -175,7 +185,7 @@ void peer_tx_task(void *arg)
             have_pending = false;                     /* acked: done */
         } else if ((int32_t)(xTaskGetTickCount() - next_retry) >= 0) {
             /* No ack in 50 ms: resend, the same id so the peer can spot repeats. */
-            if (tries++ < PEER_RETRIES && send_frame(&pending))
+            if (resends++ < PEER_RETRIES && send_frame(&pending))
                 next_retry += pdMS_TO_TICKS(PEER_RETRY_MS);
             else
                 have_pending = false;                 /* gave up: the game plays solo */

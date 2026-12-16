@@ -1,10 +1,14 @@
 /*
  * sequencer.c - highest-priority task. Woken by the beat clock ISR once per
- * SLOT (one "1 / e / & / a" = one beat, 429 ms). Shows the steps on the
- * cue strip (with no laptop it also wakes every 20 ms, to slide them along). Tells the judge the time, and sends beat + cue events to the screen.
+ * SLOT (one "1 / e / & / a" = one beat, 429 ms). On every slot it:
+ *   - sends a beat event and the cue events (steps 4 counts ahead) to the screen,
+ *   - shows the next square on the cue strip,
+ *   - tells the judge the time, so it can sweep for missed steps,
+ *   - ends the round one count after the last step.
+ * With no laptop it also wakes every 20 ms between slots, to slide the steps
+ * along the strip, and clicks each beat on the speaker.
  *
- * The music is the MP3 on the laptop; this task only keeps its time (and clicks
- * the beats on the speaker when there is no laptop). The
+ * The music is the MP3 on the laptop; this task only keeps its time. The
  * ticks land exactly on the slots of the MP3:
  *
  *     T0 = the esp_timer time of MP3 position 0 (chosen by game.c)
@@ -33,9 +37,11 @@ static int32_t         s_offset_us;       /* hearing delay, as the judge uses it
 static uint16_t        s_cue_idx, s_led_idx;   /* chart cursors */
 static bool            s_judge_told_end;  /* JQ_END reached the judge this round */
 
-static bool judge_post(const jq_msg_t *m)
+/* Hand a message to the judge without ever waiting. Returns false (and counts
+ * the drop) if the judge's queue is full. */
+static bool judge_post(const jq_msg_t *msg)
 {
-    if (xQueueSend(g_judge_q, m, 0) == pdTRUE) return true;
+    if (xQueueSend(g_judge_q, msg, 0) == pdTRUE) return true;
     g_drops_rt++;
     return false;
 }
@@ -57,22 +63,24 @@ void seq_start(const dance_t *d, int64_t t0_us, uint32_t slot_us, int16_t offset
      * slot 16), so slot 0 is already in the past and the first tick is slot 15,
      * just before the music. The first step (slot 32) is 16 slots on, so its
      * cue still reaches the screen 4 counts early. */
-    int64_t now = esp_timer_get_time();
-    int64_t ahead = (t0_us + ANCHOR_US) - now;           /* time until slot 0 */
-    int32_t k0 = ahead >= 0 ? -(int32_t)(ahead / slot_us)                 /* floor towards slot 0 */
-                            : (int32_t)((-ahead + slot_us - 1) / slot_us); /* round up past now   */
-    int64_t first = t0_us + slot_time_us(0, ANCHOR_US, slot_us) + (int64_t)k0 * slot_us;
-    s_slot = k0 - 1;                     /* on_tick increments before use */
+    int64_t now_us = esp_timer_get_time();
+    int64_t until_slot0_us = (t0_us + ANCHOR_US) - now_us;
+    int32_t first_slot = until_slot0_us >= 0
+        ? -(int32_t)(until_slot0_us / slot_us)                    /* floor towards slot 0 */
+        : (int32_t)((-until_slot0_us + slot_us - 1) / slot_us);   /* round up past now   */
+    int64_t first_tick_us = t0_us + slot_time_us(0, ANCHOR_US, slot_us) + (int64_t)first_slot * slot_us;
+    s_slot = first_slot - 1;             /* on_slot_tick increments before use */
 
     /* The judge works out every step time from T0 itself (L10: tell it once). */
-    jq_msg_t m = { .type = JQ_START, .t_us = t0_us, .slot_us = slot_us,
-                   .offset_us = offset_ms * 1000 };
-    judge_post(&m);
+    jq_msg_t start_msg = { .type = JQ_START, .t_us = t0_us, .slot_us = slot_us,
+                           .offset_us = offset_ms * 1000 };
+    judge_post(&start_msg);
 
     s_running = true;
-    beat_clock_start_at(slot_us, first);
+    beat_clock_start_at(slot_us, first_tick_us);
 }
 
+/* Stop the slot clock and blank the strip. Called by the game task. */
 void seq_stop(void)
 {
     s_running = false;
@@ -85,20 +93,22 @@ void seq_stop(void)
 static void draw_strip(void)
 {
     const dance_t *d = s_dance;
-    const int64_t now = esp_timer_get_time();
-    strip_note_t notes[STRIP_LEDS / STRIP_BEAT_LEDS + 2];
-    int n = 0;
-    for (int i = s_led_idx; i < d->n_steps && n < (int)(sizeof notes / sizeof notes[0]); i++) {
-        int64_t left = s_t0_us + slot_time_us(d->chart[i].slot, ANCHOR_US, s_slot_us) + s_offset_us - now;
-        if (left < -STRIP_FLASH_MS * 1000LL) { s_led_idx = i + 1; continue; }   /* landed: done */
-        int64_t at = left > 0 ? left * STRIP_BEAT_LEDS / s_slot_us + 1 : 0;
-        if (at >= STRIP_LEDS) break;                    /* the rest are further away */
-        notes[n++] = (strip_note_t){ .pads = d->chart[i].pads, .at = (int16_t)at };
+    const int64_t now_us = esp_timer_get_time();
+    strip_note_t notes[STRIP_LEDS / STRIP_BEAT_LEDS + 2];   /* at most ~4 beats are visible */
+    int n_notes = 0;
+    for (int i = s_led_idx; i < d->n_steps && n_notes < (int)(sizeof notes / sizeof notes[0]); i++) {
+        int64_t until_due_us = s_t0_us + slot_time_us(d->chart[i].slot, ANCHOR_US, s_slot_us)
+                             + s_offset_us - now_us;
+        if (until_due_us < -STRIP_FLASH_MS * 1000LL) { s_led_idx = i + 1; continue; }   /* landed: done */
+        int64_t leds_to_go = until_due_us > 0 ? until_due_us * STRIP_BEAT_LEDS / s_slot_us + 1 : 0;
+        if (leds_to_go >= STRIP_LEDS) break;            /* the rest are further away */
+        notes[n_notes++] = (strip_note_t){ .pads = d->chart[i].pads, .at = (int16_t)leds_to_go };
     }
-    strip_notes(notes, n);
+    strip_notes(notes, n_notes);
 }
 
-static void on_tick(int64_t tick_us)
+/* One slot has started (tick_us = when the beat ISR fired). */
+static void on_slot_tick(int64_t tick_us)
 {
     const dance_t *d = s_dance;
     s_slot++;
@@ -115,8 +125,10 @@ static void on_tick(int64_t tick_us)
     /*    No laptop: click the beat, from the click bar on. High on the "1" of each
      *    count and on all 4 beats before the first step's count ("5, 6, 7, 8"). */
     if (s_no_laptop && s_slot >= -4) {
-        int32_t start = d->n_steps ? d->chart[0].slot / 4 * 4 : 0;
-        buzzer_click(s_slot % 4 == 0 || (s_slot >= start - 4 && s_slot < start));
+        int32_t first_step_count_slot = d->n_steps ? d->chart[0].slot / 4 * 4 : 0;
+        buzzer_click(s_slot % 4 == 0                                /* the "1" of a count */
+                     || (s_slot >= first_step_count_slot - 4         /* or the count-in   */
+                         && s_slot < first_step_count_slot));
     }
 
     /* 2. Cue strip, with the web page: the colour of the square needed on the NEXT
@@ -130,16 +142,16 @@ static void on_tick(int64_t tick_us)
     /* 3. Cue events: tell the screen about steps 4 counts ahead. "due" is when
      *    the step is in the MUSIC (no offset): the screen draws it on the beat. */
     while (s_cue_idx < d->n_steps && d->chart[s_cue_idx].slot <= s_slot + LOOKAHEAD_SLOTS) {
-        const step_t *st = &d->chart[s_cue_idx++];
-        int64_t due = s_t0_us + slot_time_us(st->slot, ANCHOR_US, s_slot_us);
+        const step_t *step = &d->chart[s_cue_idx++];
+        int64_t due_us = s_t0_us + slot_time_us(step->slot, ANCHOR_US, s_slot_us);
         event_t e = { .type = EV_CUE, .t_ms = tick_us / 1000,
-                      .cue = { .mask = st->pads, .due_ms = (uint32_t)(due / 1000) } };
+                      .cue = { .mask = step->pads, .due_ms = (uint32_t)(due_us / 1000) } };
         post_event(&e);
     }
 
     /* 4. Let the judge sweep for missed steps. */
-    jq_msg_t t = { .type = JQ_TICK, .t_us = tick_us };
-    judge_post(&t);
+    jq_msg_t tick_msg = { .type = JQ_TICK, .t_us = tick_us };
+    judge_post(&tick_msg);
 
     /* 5. End of the dance, 1 count after the last step. Both messages MUST
      *    arrive, or the round never ends. Still zero timeout (we never wait):
@@ -147,28 +159,31 @@ static void on_tick(int64_t tick_us)
      *    The timer keeps ticking until the game task stops it. */
     if (s_slot >= s_end_slot) {
         if (!s_judge_told_end) {
-            jq_msg_t m = { .type = JQ_END, .stopped = false };
-            s_judge_told_end = judge_post(&m);
+            jq_msg_t end_msg = { .type = JQ_END, .stopped = false };
+            s_judge_told_end = judge_post(&end_msg);
         }
         if (s_judge_told_end) {
-            cmd_t c = { .type = CMD_SONG_DONE };
-            if (xQueueSend(g_cmd_q, &c, 0) == pdTRUE) s_running = false;
+            cmd_t done_cmd = { .type = CMD_SONG_DONE };
+            if (xQueueSend(g_cmd_q, &done_cmd, 0) == pdTRUE) s_running = false;
             else g_drops_rt++;
         }
     }
 }
 
+/* Sequencer task (prio 20, core 1). */
 void seq_task(void *arg)
 {
+    (void)arg;
     beat_clock_init(xTaskGetCurrentTaskHandle());     /* timer ISR lands on core 1 */
     audio_leds_init();
     for (;;) {
         /* Block until the beat ISR gives a notification, or it's time to move the lights. */
-        bool slide = s_running && s_no_laptop;
-        uint32_t n = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(slide ? STRIP_FRAME_MS : 500));
+        bool slide_strip = s_running && s_no_laptop;
+        uint32_t ticks_pending = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(slide_strip ? STRIP_FRAME_MS : 500));
         xEventGroupSetBits(g_alive, ALIVE_SEQ);       /* watchdog check-in (L12) */
-        if (n > 1) g_drops_rt += n - 1;               /* we fell behind: count it */
-        if (n && s_running) on_tick(beat_clock_last_tick_us());
-        if (!n && s_running && s_no_laptop) draw_strip();   /* never delays a tick: drawn between them */
+        if (ticks_pending > 1) g_drops_rt += ticks_pending - 1;   /* we fell behind: count it */
+        if (ticks_pending && s_running) on_slot_tick(beat_clock_last_tick_us());
+        /* No tick this time: just a strip frame. Drawn between ticks, so never delays one. */
+        if (!ticks_pending && s_running && s_no_laptop) draw_strip();
     }
 }

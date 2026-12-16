@@ -120,6 +120,8 @@ size_t proto_encode_event(const event_t *e, uint32_t seq, char *out, size_t cap)
     default:
         return 0;
     }
+    #undef HDR
+    #undef H
     return add_crc(out, n, cap);
 }
 

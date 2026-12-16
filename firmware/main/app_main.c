@@ -13,11 +13,27 @@
 #include "monitor.h"
 #include "driver/gpio.h"
 
+/* Definitions of the shared handles and counters declared extern in app.h. */
 QueueHandle_t      g_judge_q, g_cmd_q, g_event_q, g_peer_q;
 SemaphoreHandle_t  g_snap_mtx;
 snapshot_t         g_snap;
 EventGroupHandle_t g_alive;
 volatile uint32_t  g_drops_rt, g_drops_hit;
+
+/* Stack sizes in bytes (ESP-IDF counts stacks in bytes, not words). Each one is
+ * checked at run time: the monitor reports the high-water marks in "stats". */
+#define STACK_DEFAULT  3072
+#define STACK_MONITOR  4096   /* snprintf of the stats JSON + uxTaskGetSystemState */
+
+/* Create one task pinned to a core. A task that cannot be created (out of heap)
+ * is a build/configuration error, not something to run without: stop at once
+ * with a clear assert instead of running with a piece of the system missing. */
+static void create_pinned_task(TaskFunction_t entry, const char *name, uint32_t stack_bytes,
+                               UBaseType_t priority, BaseType_t core)
+{
+    BaseType_t created = xTaskCreatePinnedToCore(entry, name, stack_bytes, NULL, priority, NULL, core);
+    configASSERT(created == pdPASS);
+}
 
 void app_main(void)
 {
@@ -30,18 +46,19 @@ void app_main(void)
     g_alive    = xEventGroupCreate();
     configASSERT(g_judge_q && g_cmd_q && g_event_q && g_peer_q && g_snap_mtx && g_alive);
 
-    gpio_set_direction(PIN_HEARTBEAT, GPIO_MODE_INPUT_OUTPUT);  /* readable for toggling */
+    /* INPUT_OUTPUT so the monitor can read the pin back to toggle the heartbeat LED. */
+    ESP_ERROR_CHECK(gpio_set_direction(PIN_HEARTBEAT, GPIO_MODE_INPUT_OUTPUT));
 
-    /*                      function      name      stack  arg   priority       handle core */
-    xTaskCreatePinnedToCore(seq_task,     "seq",     3072, NULL, PRIO_SEQ,      NULL, CORE_RT);
-    xTaskCreatePinnedToCore(judge_task,   "judge",   3072, NULL, PRIO_JUDGE,    NULL, CORE_RT);
-    xTaskCreatePinnedToCore(game_task,    "game",    3072, NULL, PRIO_GAME,     NULL, CORE_RT);
-    xTaskCreatePinnedToCore(host_rx_task, "host_rx", 3072, NULL, PRIO_HOST_RX,  NULL, CORE_COMMS);
-    xTaskCreatePinnedToCore(host_tx_task, "host_tx", 3072, NULL, PRIO_HOST_TX,  NULL, CORE_COMMS);
-    xTaskCreatePinnedToCore(monitor_task, "monitor", 4096, NULL, PRIO_MONITOR,  NULL, CORE_COMMS);
+    /*                 entry         name       stack          priority      core */
+    create_pinned_task(seq_task,     "seq",     STACK_DEFAULT, PRIO_SEQ,     CORE_RT);
+    create_pinned_task(judge_task,   "judge",   STACK_DEFAULT, PRIO_JUDGE,   CORE_RT);
+    create_pinned_task(game_task,    "game",    STACK_DEFAULT, PRIO_GAME,    CORE_RT);
+    create_pinned_task(host_rx_task, "host_rx", STACK_DEFAULT, PRIO_HOST_RX, CORE_COMMS);
+    create_pinned_task(host_tx_task, "host_tx", STACK_DEFAULT, PRIO_HOST_TX, CORE_COMMS);
+    create_pinned_task(monitor_task, "monitor", STACK_MONITOR, PRIO_MONITOR, CORE_COMMS);
     /* Two-player link: core 0 with the other comms, NOT in the watchdog set. */
-    xTaskCreatePinnedToCore(peer_rx_task, "peer_rx", 3072, NULL, PRIO_PEER_RX,  NULL, CORE_COMMS);
-    xTaskCreatePinnedToCore(peer_tx_task, "peer_tx", 3072, NULL, PRIO_PEER_TX,  NULL, CORE_COMMS);
+    create_pinned_task(peer_rx_task, "peer_rx", STACK_DEFAULT, PRIO_PEER_RX, CORE_COMMS);
+    create_pinned_task(peer_tx_task, "peer_tx", STACK_DEFAULT, PRIO_PEER_TX, CORE_COMMS);
     monitor_start_burners();                            /* idle until "stress" */
     /* app_main returns: its task is deleted, ours keep running (L12). */
 }

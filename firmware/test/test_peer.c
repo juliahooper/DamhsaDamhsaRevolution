@@ -103,7 +103,7 @@ static void test_framing(void)
     CHECK(feed(&lr, b, &out) == 1 && out.score == 777);    /* ... then the whole one */
 
     /* Junk line (e.g. a floating RX pin) then a good frame: junk dropped, frame kept. */
-    char buf[256];
+    char buf[2 * PROTO_LINE_MAX + 8];                      /* room for two whole frames */
     snprintf(buf, sizeof buf, "\x55\xAA#junk*FFFF\n%s", good);
     CHECK(feed(&lr, buf, &out) == 1 && out.score == 777);
 

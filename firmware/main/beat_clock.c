@@ -14,43 +14,46 @@
 #include "soc/gpio_reg.h"
 
 static gptimer_handle_t s_timer;
-static TaskHandle_t     s_notify;
+static TaskHandle_t     s_task_to_notify;  /* the sequencer task */
 static volatile int64_t s_last_tick_us;   /* written in ISR, read in task (L3: volatile) */
-static uint32_t         s_probe_level;
+static uint32_t         s_probe_level;    /* ISR only: the beat probe pin's current level */
 
-static bool IRAM_ATTR on_alarm(gptimer_handle_t t, const gptimer_alarm_event_data_t *e, void *ctx)
+/* Timer alarm ISR: one slot has started. Stamp it, toggle the probe, wake the task. */
+static bool IRAM_ATTR on_alarm(gptimer_handle_t timer, const gptimer_alarm_event_data_t *event, void *user_ctx)
 {
+    (void)timer; (void)event; (void)user_ctx;
     s_last_tick_us = esp_timer_get_time();
     s_probe_level ^= 1;                                   /* scope: beat jitter */
     REG_WRITE(s_probe_level ? GPIO_OUT_W1TS_REG : GPIO_OUT_W1TC_REG, 1UL << PIN_PROBE_BEAT);
 
-    BaseType_t woken = pdFALSE;
-    vTaskNotifyGiveFromISR(s_notify, &woken);            /* lightest FromISR hand-off */
-    return woken == pdTRUE;                               /* yield on exit if needed */
+    BaseType_t higher_prio_task_woken = pdFALSE;
+    vTaskNotifyGiveFromISR(s_task_to_notify, &higher_prio_task_woken);   /* lightest FromISR hand-off */
+    return higher_prio_task_woken == pdTRUE;              /* yield on exit if needed */
 }
 
 void beat_clock_init(TaskHandle_t notify)
 {
-    s_notify = notify;
-    gptimer_config_t cfg = {
+    s_task_to_notify = notify;
+    gptimer_config_t timer_cfg = {
         .clk_src = GPTIMER_CLK_SRC_DEFAULT,
         .direction = GPTIMER_COUNT_UP,
         .resolution_hz = 1000000,                         /* 1 tick = 1 us */
     };
-    ESP_ERROR_CHECK(gptimer_new_timer(&cfg, &s_timer));
-    gptimer_event_callbacks_t cbs = { .on_alarm = on_alarm };
-    ESP_ERROR_CHECK(gptimer_register_event_callbacks(s_timer, &cbs, NULL));
+    ESP_ERROR_CHECK(gptimer_new_timer(&timer_cfg, &s_timer));
+    gptimer_event_callbacks_t callbacks = { .on_alarm = on_alarm };
+    ESP_ERROR_CHECK(gptimer_register_event_callbacks(s_timer, &callbacks, NULL));
     ESP_ERROR_CHECK(gptimer_enable(s_timer));             /* ISR allocated on this core */
 }
 
+/* Change the slot length; takes effect from the next alarm. */
 void beat_clock_set_period(uint32_t period_us)
 {
-    gptimer_alarm_config_t a = {
+    gptimer_alarm_config_t alarm_cfg = {
         .alarm_count = period_us,
         .reload_count = 0,
         .flags.auto_reload_on_alarm = true,
     };
-    ESP_ERROR_CHECK(gptimer_set_alarm_action(s_timer, &a));
+    ESP_ERROR_CHECK(gptimer_set_alarm_action(s_timer, &alarm_cfg));
 }
 
 /*
@@ -68,19 +71,20 @@ void beat_clock_set_period(uint32_t period_us)
  */
 void beat_clock_start_at(uint32_t period_us, int64_t first_tick_us)
 {
-    int64_t d = first_tick_us - esp_timer_get_time();     /* time to the first tick */
-    if (d < 100) d = 100;                                 /* already late: tick asap */
-    uint64_t alarm = (uint64_t)d > period_us ? (uint64_t)d : period_us;
-    gptimer_alarm_config_t a = {
+    int64_t delay_us = first_tick_us - esp_timer_get_time();    /* "D": time to the first tick */
+    if (delay_us < 100) delay_us = 100;                         /* already late: tick asap */
+    uint64_t alarm = (uint64_t)delay_us > period_us ? (uint64_t)delay_us : period_us;
+    gptimer_alarm_config_t alarm_cfg = {
         .alarm_count = alarm,
         .reload_count = alarm - period_us,
         .flags.auto_reload_on_alarm = true,
     };
-    gptimer_set_raw_count(s_timer, alarm - (uint64_t)d);
-    ESP_ERROR_CHECK(gptimer_set_alarm_action(s_timer, &a));
+    gptimer_set_raw_count(s_timer, alarm - (uint64_t)delay_us);   /* "raw" */
+    ESP_ERROR_CHECK(gptimer_set_alarm_action(s_timer, &alarm_cfg));
     gptimer_start(s_timer);
 }
 
+/* Single-player start: first tick one period from now. */
 void beat_clock_start(uint32_t period_us)
 {
     beat_clock_start_at(period_us, esp_timer_get_time() + period_us);  /* first tick 1 period away */
