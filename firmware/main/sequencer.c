@@ -1,6 +1,6 @@
 /*
  * sequencer.c - highest-priority task. Woken by the beat clock ISR once per
- * SLOT (one "1 / e / & / a", 263 ms). Lights the cue LEDs for the next slot,
+ * SLOT (one "1 / e / & / a", 263 ms). Lights the cue strip for the next slot,
  * tells the judge the time, and sends beat + cue events to the screen.
  *
  * The music is the MP3 on the laptop; this task only keeps its time. The
@@ -9,7 +9,7 @@
  *     T0 = the esp_timer time of MP3 position 0 (chosen by game.c)
  *     tick k = T0 + ANCHOR_US + k * slot_us        (k = slot number)
  *
- * Deadline 2 ms: a late cue LED is visible. Everything here is O(1) and
+ * Deadline 2 ms: a late cue light is visible. Everything here is O(1) and
  * never blocks, so its worst-case execution time (WCET) is tiny (L8).
  */
 #include "app.h"
@@ -67,7 +67,7 @@ void seq_stop(void)
 {
     s_running = false;
     beat_clock_stop();
-    for (int z = 0; z < N_ZONES; z++) led_set(z, LED_OFF);
+    strip_off();
 }
 
 static void on_tick(int64_t tick_us)
@@ -81,11 +81,11 @@ static void on_tick(int64_t tick_us)
         post_event(&e);
     }
 
-    /* 2. Cue LEDs: glow the squares needed on the NEXT slot. */
+    /* 2. Cue strip: the colour of the square needed on the NEXT slot. */
     while (s_led_idx < d->n_steps && d->chart[s_led_idx].slot < s_slot + 1) s_led_idx++;
     uint8_t next = (s_led_idx < d->n_steps && d->chart[s_led_idx].slot == s_slot + 1)
                    ? d->chart[s_led_idx].pads : 0;
-    for (int z = 0; z < N_ZONES; z++) led_set(z, (next & (1 << z)) ? LED_CUE : LED_OFF);
+    strip_cue(next);
 
     /* 3. Cue events: tell the screen about steps 4 counts ahead. "due" is when
      *    the step is in the MUSIC (no offset): the screen draws it on the beat. */

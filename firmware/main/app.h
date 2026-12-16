@@ -17,7 +17,9 @@
 #define N_ZONES        4
 /* Zone = square index 0..3 (LB, LF, RF, RB): see dance.h for the names and colours. */
 #define PAD_PINS       { 25, 26, 27, 13 }          /* [D2 D3 D4 D7] foil pads, pull-up */
-#define LED_PINS       { 16, 17, 4, 5 }            /* [DI LRCK DO D8] LEDs via 220R */
+#define PIN_STRIP      16                          /* [DI]   WS2812B cue strip, data via 220R */
+#define STRIP_LEDS     60                          /* longest piece we use. A shorter strip is fine */
+#define STRIP_LIT_EVERY 3                          /* light every 3rd LED: keeps USB power low */
 #define PIN_BUZZER     14                          /* [BCLK] passive buzzer, LEDC PWM */
 #define PIN_BUTTON     21                          /* [SDA]  kit push button = start/stop */
 #define PIN_HEARTBEAT  2                           /* [D9] on-board LED */
@@ -31,7 +33,7 @@
 
 /* ---------- Task priorities (higher number = more urgent, L5) ----------
  * Deadline-monotonic: shortest deadline gets the highest priority (L8). */
-#define PRIO_SEQ       20   /* slot clock + cue LEDs, deadline 2 ms         */
+#define PRIO_SEQ       20   /* slot clock + cue strip, deadline 2 ms        */
 #define PRIO_JUDGE     18   /* score a step, deadline 10 ms (feels instant) */
 #define PRIO_GAME      14   /* commands + state machine, deadline 50 ms     */
 #define PRIO_PEER_RX    8   /* soft real-time from here down. Above host_rx:
