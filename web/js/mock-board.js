@@ -70,7 +70,7 @@
       this.offset = 50;
       this.players = 1;
       this.peer = null;
-      this.seenIds = new Set();
+      this.seenIds = new Map();      /* id -> the answer given (null = ok) */
       this.timers = [];
       this.chart = CHART;
       this.lastSlot = this.chart[this.chart.length - 1].slot;
@@ -103,10 +103,14 @@
       const line = text.replace(/\n$/, '');
       const c = DDR.parseLine(line);
       if (!c || !c.id) return;                         /* bad frame: drop, page retries */
-      if (this.seenIds.has(c.id)) { this._emit({ t: 'ack', id: c.id, ok: true }); return; }
-      this.seenIds.add(c.id);
-      if (this.seenIds.size > 64) this.seenIds.delete(this.seenIds.values().next().value);
+      if (this.seenIds.has(c.id)) {                    /* a retry: the same answer again, ok or err */
+        const was = this.seenIds.get(c.id);
+        this._emit(was ? { t: 'ack', id: c.id, ok: false, err: was } : { t: 'ack', id: c.id, ok: true });
+        return;
+      }
       const err = this._handle(c);
+      this.seenIds.set(c.id, err);
+      if (this.seenIds.size > 64) this.seenIds.delete(this.seenIds.keys().next().value);
       this._emit(err ? { t: 'ack', id: c.id, ok: false, err } : { t: 'ack', id: c.id, ok: true });
     }
 

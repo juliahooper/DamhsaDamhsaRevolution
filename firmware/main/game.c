@@ -41,6 +41,7 @@ static int16_t  s_offset_ms = OFFSET_MS_DEFAULT;   /* hearing delay, set from th
 static uint8_t  s_speed_pct = SPEED_PCT_DEFAULT;   /* v1: always 100 (v2: Easy mode)  */
 static bool     s_host_seen;      /* the web page has talked to us: it plays the music */
 static uint16_t s_last_id;        /* duplicate detection for retried commands */
+static const char *s_last_err;    /* ... and the answer we gave it (NULL = ok)       */
 
 /* ---- Two-player state: only this task touches it, so no locks (L10) ---- */
 static uint8_t  s_players = 2;    /* 2 = battle whenever the other board is connected */
@@ -320,10 +321,13 @@ void game_task(void *arg)
             if (c.from_peer) {
                 handle_from_peer(&c);
             } else if (c.id != 0 && c.id == s_last_id) {
-                reply(c.id, NULL);                /* a retry we already did: ack again */
+                /* A retry of the command we just did (its ack was lost): don't do
+                 * it twice, give the SAME answer again, ok or err (L15). */
+                reply(c.id, s_last_err);
             } else {
-                reply(c.id, handle(&c));
-                if (c.id) s_last_id = c.id;
+                const char *err = handle(&c);
+                reply(c.id, err);
+                if (c.id) { s_last_id = c.id; s_last_err = err; }
             }
         }
 
