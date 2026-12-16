@@ -38,7 +38,7 @@
   /* Spec 4.4: the board only says which pop-up; the words live here. */
   const POPUP_TEXT = {
     great:  'Maith thú!',
-    bad:    'Ó, a thiarcais!',
+    bad:    'Ó mo Dhia!!!',
     sevens: 'Sevens bonus! +20',
   };
 
